@@ -1,0 +1,35 @@
+name: Compilation et mise à jour
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: publication
+jobs:
+  build:
+    runs-on: macos-26
+    env:
+      VERSION: 1.${{ github.run_number }}
+      BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Choisir le Xcode le plus récent
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)" && xcodebuild -version
+      - name: Compiler
+        run: |
+          set -o pipefail
+          xcodebuild -project MyCam.xcodeproj -target MyCam -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=$VERSION CURRENT_PROJECT_VERSION=$BUILD \
+            SYMROOT="$PWD/build" build | tee build.log | grep -E "error:|warning:|BUILD"
+      - name: Créer l'IPA
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Release-iphoneos/MyCam.app dist/Payload/
+          (cd dist && zip -qry MyCam.ipa Payload)
+          python3 scripts/source.py dist/MyCam.ipa "$GITHUB_REPOSITORY" > dist/apps.json
+          cat dist/apps.json
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" dist/MyCam.ipa dist/apps.json --latest --title "MyCam $VERSION" --notes "$(git log -1 --format=%B)"
