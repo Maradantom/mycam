@@ -2,6 +2,7 @@ name: Compilation et mise à jour
 on:
   push:
     branches: [main]
+    paths: ['MyCam/**', 'MyCam.xcodeproj/**', 'scripts/**']
   workflow_dispatch:
 permissions:
   contents: write

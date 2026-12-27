@@ -9,6 +9,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - run: swift --version
       - name: Compiler pour le simulateur
         run: |
           set -o pipefail
