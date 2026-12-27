@@ -54,6 +54,7 @@ struct CameraView: View {
                     VStack(spacing: 0) {
                         HStack(spacing: 0) { StatusBar(); modePicker.frame(width: 130).padding(.trailing, 12) }
                         viewfinder
+                        Spacer(minLength: 0)
                     }
                     VStack(spacing: 6) {
                         adjustments
@@ -149,7 +150,7 @@ struct CameraView: View {
             .aspectRatio(frameRatio, contentMode: .fit)
             .clipped()
             .overlay { if camera.recording { Rectangle().stroke(.red, lineWidth: 3) } }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     @ViewBuilder private var feedback: some View {

@@ -34,7 +34,8 @@ struct Capabilities: Equatable {
     var codecs: [VideoCodec] = [.hevc]
 }
 
-final class Camera: NSObject, ObservableObject {
+/// Chaque état est réservé à une file précise (indiquée plus bas), d'où `@unchecked Sendable`.
+final class Camera: NSObject, ObservableObject, @unchecked Sendable {
     @Published var settings: Settings { didSet { settingsChanged(from: oldValue) } }
     @Published private(set) var lenses: [Lens] = []
     @Published private(set) var caps = Capabilities()
@@ -121,9 +122,10 @@ final class Camera: NSObject, ObservableObject {
     func start() {
         #if targetEnvironment(simulator)
         preview.startDemo()
+        CrashGuard.end()
         #endif
         Task { @MainActor in
-            guard await AVCaptureDevice.requestAccess(for: .video) else { denied = true; return }
+            guard await AVCaptureDevice.requestAccess(for: .video) else { denied = true; CrashGuard.end(); return }
             denied = false
             _ = await AVCaptureDevice.requestAccess(for: .audio)
             _ = await Library.authorize()
