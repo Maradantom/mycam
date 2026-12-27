@@ -76,10 +76,15 @@ final class Camera: NSObject, ObservableObject {
 
     init(luts: LUTStore) {
         self.luts = luts
-        let saved = Settings.load()
+        let crash = CrashGuard.begin()
+        let saved = crash == nil ? Settings.load() : Settings()
         settings = saved
         cur = saved
         super.init()
+        if let crash {
+            saved.save()
+            message = "MyCam s'est fermée au dernier démarrage. Les réglages ont été remis à zéro.\n\n" + crash
+        }
         preview.onHistogram = { [weak self] in self?.live.histogram = $0 }
         NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] _ in
             self?.queue.async { self?.session.startRunning() }
@@ -102,11 +107,13 @@ final class Camera: NSObject, ObservableObject {
                 self.configure()
                 if !self.session.isRunning { self.session.startRunning() }
                 self.startTicker()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { CrashGuard.end() }
             }
         }
     }
 
     @MainActor func stop() {
+        CrashGuard.end()
         if recording { toggleRecording() }
         task?.cancel()
         queue.async {
@@ -262,6 +269,9 @@ final class Camera: NSObject, ObservableObject {
     }
 
     private func finishVideo(_ d: AVCaptureDevice) {
+        // Le système lève une exception si on touche à la taille d'aperçu en mode automatique :
+        // il faut toujours en sortir avant.
+        videoOutput.automaticallyConfiguresOutputBufferDimensions = false
         videoOutput.deliversPreviewSizedOutputBuffers = false
         videoOutput.automaticallyConfiguresOutputBufferDimensions = true
         usePixelFormat([CMFormatDescriptionGetMediaSubType(d.activeFormat.formatDescription),
