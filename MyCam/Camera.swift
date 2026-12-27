@@ -164,7 +164,9 @@ final class Camera: NSObject, ObservableObject {
         let wanted = cur
         guard let d = AVCaptureDevice(uniqueID: wanted.lensID)
                 ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
-            report("Aucune caméra trouvée. Lance l'app sur un vrai iPhone, pas dans le simulateur.")
+            #if !targetEnvironment(simulator)
+            report("Aucune caméra trouvée.")
+            #endif
             return
         }
         let photo = wanted.mode == .photo

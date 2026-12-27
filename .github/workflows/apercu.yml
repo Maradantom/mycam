@@ -1,0 +1,32 @@
+name: Test au simulateur
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler pour le simulateur
+        run: |
+          set -o pipefail
+          xcodebuild -project MyCam.xcodeproj -target MyCam -configuration Release -sdk iphonesimulator \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build" build | grep -E "error:|BUILD"
+      - name: Lancer et photographier l'écran
+        run: |
+          ID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=[x for r,l in json.load(sys.stdin)['devices'].items() if 'iOS' in r for x in l if 'iPhone' in x['name']]
+          d.sort(key=lambda x:('Pro' in x['name'] and 'Max' not in x['name'], x['name']))
+          print(d[-1]['name'],file=sys.stderr); print(d[-1]['udid'])")
+          xcrun simctl boot "$ID" && xcrun simctl bootstatus "$ID" -b > /dev/null
+          xcrun simctl install "$ID" build/Release-iphonesimulator/MyCam.app
+          for p in camera microphone photos; do xcrun simctl privacy "$ID" grant $p fr.maradantom.mycam || true; done
+          xcrun simctl launch "$ID" fr.maradantom.mycam
+          sleep 25
+          xcrun simctl spawn "$ID" launchctl list | grep mycam && echo "APP EN VIE" || echo "APP PLANTEE"
+          xcrun simctl io "$ID" screenshot ecran.png
+          sips -Z 1100 -s format jpeg -s formatOptions 60 ecran.png --out ecran.jpg > /dev/null
+          echo "IMAGE_DEBUT"; base64 -b 200 -i ecran.jpg; echo "IMAGE_FIN"
