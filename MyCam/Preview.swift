@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import MetalKit
 import SwiftUI
@@ -19,6 +20,16 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
     private var frame = 0
+    private var received = 0
+    private var drawn = 0
+    private var failure: String?
+    /// Appelé sur le fil principal quand la première image est réellement affichée.
+    var onFirstFrame: (() -> Void)?
+
+    var stats: (received: Int, drawn: Int, failure: String?) {
+        lock.lock(); defer { lock.unlock() }
+        return (received, drawn, failure)
+    }
 
     func setLUT(_ make: (() -> CubeFilter)?, key: String) {
         guard key != lutKey else { return }
@@ -27,7 +38,7 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
     }
 
     func push(_ buffer: CVPixelBuffer) {
-        lock.lock(); latest = buffer; lock.unlock()
+        lock.lock(); latest = buffer; received += 1; lock.unlock()
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -55,7 +66,20 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
 
         let target = CIRenderDestination(width: Int(size.width), height: Int(size.height), pixelFormat: view.colorPixelFormat,
                                          commandBuffer: buffer) { drawable.texture }
-        _ = try? context.startTask(toRender: image.cropped(to: area), to: target)
+        do {
+            _ = try context.startTask(toRender: image.cropped(to: area), to: target)
+        } catch {
+            lock.lock(); failure = error.localizedDescription; lock.unlock()
+            return
+        }
+        buffer.addCompletedHandler { [weak self] done in
+            guard let self else { return }
+            self.lock.lock()
+            if let error = done.error { self.failure = error.localizedDescription } else { self.drawn += 1 }
+            let first = self.drawn == 1 && done.error == nil
+            self.lock.unlock()
+            if first { DispatchQueue.main.async { self.onFirstFrame?() } }
+        }
         buffer.present(drawable)
         buffer.commit()
     }
@@ -96,21 +120,57 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
     }
 }
 
+/// L'aperçu système d'Apple est dessous, notre rendu (LUT, zebra, peaking) dessus.
+/// Si notre rendu échoue, on voit quand même l'image de la caméra.
+final class PreviewContainer: UIView {
+    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+    let metal: MTKView
+
+    init(session: AVCaptureSession, renderer: PreviewRenderer) {
+        metal = MTKView(frame: .zero, device: renderer.device)
+        super.init(frame: .zero)
+        backgroundColor = .black
+        if let system = layer as? AVCaptureVideoPreviewLayer {
+            system.session = session
+            system.videoGravity = .resizeAspectFill
+        }
+        metal.framebufferOnly = false
+        metal.preferredFramesPerSecond = 60
+        metal.colorPixelFormat = .bgra8Unorm
+        metal.alpha = 0
+        metal.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        metal.delegate = renderer
+        addSubview(metal)
+        renderer.onFirstFrame = { [weak self] in self?.metal.alpha = 1 }
+    }
+    required init?(coder: NSCoder) { nil }
+}
+
 struct PreviewView: UIViewRepresentable {
+    let session: AVCaptureSession
     let renderer: PreviewRenderer
     let wideGamut: Bool
 
-    func makeUIView(context: Context) -> MTKView {
-        let view = MTKView(frame: .zero, device: renderer.device)
-        view.framebufferOnly = false
-        view.preferredFramesPerSecond = 60
-        view.colorPixelFormat = .bgra8Unorm
-        view.backgroundColor = .black
-        view.delegate = renderer
-        return view
-    }
+    func makeUIView(context: Context) -> PreviewContainer { PreviewContainer(session: session, renderer: renderer) }
 
-    func updateUIView(_ view: MTKView, context: Context) {
-        (view.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: wideGamut ? CGColorSpace.displayP3 : CGColorSpace.itur_709)
+    func updateUIView(_ view: PreviewContainer, context: Context) {
+        (view.metal.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: wideGamut ? CGColorSpace.displayP3 : CGColorSpace.itur_709)
     }
 }
+
+#if targetEnvironment(simulator)
+extension PreviewRenderer {
+    /// Fausse caméra pour vérifier l'affichage dans le simulateur.
+    func startDemo() {
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 1440, 1080, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [String: Any](), kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &made)
+        guard let made else { return }
+        let area = CGRect(x: 0, y: 0, width: 1440, height: 1080)
+        let gradient = CIImage(color: CIColor(red: 0.2, green: 0.5, blue: 0.9)).cropped(to: area)
+        let spot = CIImage(color: CIColor(red: 0.95, green: 0.6, blue: 0.2)).cropped(to: CGRect(x: 200, y: 200, width: 500, height: 400))
+        CIContext().render(spot.composited(over: gradient), to: made)
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.push(made) }
+    }
+}
+#endif

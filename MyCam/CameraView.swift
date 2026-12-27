@@ -60,7 +60,7 @@ struct CameraView: View {
     }
 
     private var viewfinder: some View {
-        PreviewView(renderer: camera.preview, wideGamut: s.mode == .photo)
+        PreviewView(session: camera.session, renderer: camera.preview, wideGamut: s.mode == .photo)
             .overlay { if s.grid { GridLines() } }
             .overlay { if s.level { LevelLine() } }
             .overlay(alignment: .topLeading) { if s.histogram { HistogramView().padding(10) } }
@@ -98,6 +98,9 @@ struct CameraView: View {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                 }.buttonStyle(.borderedProminent)
             }
+        } else if let text = camera.diagnostic {
+            Text(text).font(.caption.monospaced()).padding(12)
+                .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 10)).padding(16)
         } else if camera.countdown > 0 {
             Text("\(camera.countdown)").font(.system(size: 110, weight: .thin)).monospacedDigit()
         } else if !camera.progress.isEmpty {

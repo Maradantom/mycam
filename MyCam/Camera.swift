@@ -44,12 +44,14 @@ final class Camera: NSObject, ObservableObject {
     @Published private(set) var progress = ""
     @Published private(set) var denied = false
     @Published var message: String?
+    /// Affiché dans le viseur si aucune image n'arrive.
+    @Published private(set) var diagnostic: String?
 
     let live = Live()
     let preview = PreviewRenderer()
 
     private let luts: LUTStore
-    private let session = AVCaptureSession()
+    let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "mycam.session")
     private let dataQueue = DispatchQueue(label: "mycam.data", qos: .userInteractive)
     private let photoOutput = AVCapturePhotoOutput()
@@ -65,6 +67,9 @@ final class Camera: NSObject, ObservableObject {
     private var sequencing = false
     private var nativeExposure = false
     private var ticker: DispatchSourceTimer?
+    private var startedAt = Date()
+    private var sessionError = "aucune"
+    private var interruption = "non"
     private var delegates: [Int64: PhotoDelegate] = [:]
 
     // Utilisés uniquement sur `dataQueue`
@@ -86,14 +91,28 @@ final class Camera: NSObject, ObservableObject {
             message = "MyCam s'est fermée au dernier démarrage. Les réglages ont été remis à zéro.\n\n" + crash
         }
         preview.onHistogram = { [weak self] in self?.live.histogram = $0 }
-        NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] _ in
-            self?.queue.async { self?.session.startRunning() }
+        NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
+            let error = note.userInfo?[AVCaptureSessionErrorKey] as? NSError
+            self?.queue.async {
+                self?.sessionError = error.map { "\($0.code) \($0.localizedDescription)" } ?? "inconnue"
+                self?.session.startRunning()
+            }
+        }
+        NotificationCenter.default.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
+            let reason = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int
+            self?.queue.async { self?.interruption = reason.map { "raison \($0)" } ?? "oui" }
+        }
+        NotificationCenter.default.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
+            self?.queue.async { self?.interruption = "non" }
         }
     }
 
     // MARK: Démarrage
 
     func start() {
+        #if targetEnvironment(simulator)
+        preview.startDemo()
+        #endif
         Task { @MainActor in
             guard await AVCaptureDevice.requestAccess(for: .video) else { denied = true; return }
             denied = false
@@ -106,6 +125,7 @@ final class Camera: NSObject, ObservableObject {
                 self.cur = snapshot
                 self.configure()
                 if !self.session.isRunning { self.session.startRunning() }
+                self.startedAt = Date()
                 self.startTicker()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { CrashGuard.end() }
             }
@@ -272,8 +292,7 @@ final class Camera: NSObject, ObservableObject {
         // Le système lève une exception si on touche à la taille d'aperçu en mode automatique :
         // il faut toujours en sortir avant.
         videoOutput.automaticallyConfiguresOutputBufferDimensions = false
-        videoOutput.deliversPreviewSizedOutputBuffers = false
-        videoOutput.automaticallyConfiguresOutputBufferDimensions = true
+        videoOutput.deliversPreviewSizedOutputBuffers = false   // pleine définition pour l'enregistrement
         usePixelFormat([CMFormatDescriptionGetMediaSubType(d.activeFormat.formatDescription),
                         kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
                         kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
@@ -468,6 +487,7 @@ final class Camera: NSObject, ObservableObject {
 
     /// Met à jour les valeurs affichées, et gère les priorités vitesse ou ISO.
     private func tick() {
+        diagnose()
         guard let d = device else { return }
         let iso = d.iso, shutter = d.exposureDuration.seconds, aperture = d.lensAperture
         let offset = d.exposureTargetOffset, focus = d.lensPosition
@@ -495,6 +515,28 @@ final class Camera: NSObject, ObservableObject {
             let next = min(max(shutter * Double(factor), limit.durations.lowerBound), limit.durations.upperBound)
             d.setExposureModeCustom(duration: time(next, d), iso: AVCaptureDevice.currentISO, completionHandler: nil)
         }
+    }
+
+    /// Sans image au bout de 3 secondes, explique où ça bloque.
+    private func diagnose() {
+        let stats = preview.stats
+        var text: String?
+        if stats.drawn == 0, Date().timeIntervalSince(startedAt) > 3 {
+            var system = utsname()
+            uname(&system)
+            let model = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            let size = device.map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }
+            text = """
+            Pas d'image. Envoie une capture de cet écran.
+            \(model), iOS \(ProcessInfo.processInfo.operatingSystemVersionString)
+            Session active : \(session.isRunning ? "oui" : "non"), interrompue : \(interruption)
+            Erreur : \(sessionError)
+            Images reçues : \(stats.received), affichées : \(stats.drawn)
+            Rendu : \(stats.failure ?? "pas d'erreur")
+            Format : \(size.map { "\($0.width)x\($0.height)" } ?? "aucun"), \(cur.mode.rawValue), \(cur.fps) i/s
+            """
+        }
+        DispatchQueue.main.async { if self.diagnostic != text { self.diagnostic = text } }
     }
 
     // MARK: Déclencheur

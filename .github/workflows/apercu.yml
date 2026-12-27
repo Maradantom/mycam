@@ -26,8 +26,8 @@ jobs:
           xcrun simctl install "$ID" build/Release-iphonesimulator/MyCam.app
           for p in camera microphone photos; do xcrun simctl privacy "$ID" grant $p fr.maradantom.mycam || true; done
           xcrun simctl launch "$ID" fr.maradantom.mycam
-          sleep 25
+          for n in 1 2 3 4 5; do xcrun simctl io "$ID" screenshot "e$n.png" > /dev/null 2>&1; done
+          sleep 12; xcrun simctl io "$ID" screenshot e6.png > /dev/null 2>&1
           xcrun simctl spawn "$ID" launchctl list | grep mycam && echo "APP EN VIE" || echo "APP PLANTEE"
-          xcrun simctl io "$ID" screenshot ecran.png
-          sips -Z 1100 -s format jpeg -s formatOptions 60 ecran.png --out ecran.jpg > /dev/null
-          echo "IMAGE_DEBUT"; base64 -b 200 -i ecran.jpg; echo "IMAGE_FIN"
+          for n in 1 2 3 4 5 6; do sips -Z 900 -s format jpeg -s formatOptions 55 e$n.png --out e$n.jpg > /dev/null
+          echo "IMAGE_DEBUT"; base64 -b 200 -i e$n.jpg; echo "IMAGE_FIN"; done
