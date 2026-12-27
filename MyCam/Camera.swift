@@ -169,7 +169,7 @@ final class Camera: NSObject, ObservableObject {
         }
         let photo = wanted.mode == .photo
         session.beginConfiguration()
-        session.automaticallyConfiguresCaptureDeviceColorSpace = false
+        session.automaticallyConfiguresCaptureDeviceForWideColor = false
         if videoInput?.device.uniqueID != d.uniqueID {
             if let videoInput { session.removeInput(videoInput) }
             videoInput = nil
