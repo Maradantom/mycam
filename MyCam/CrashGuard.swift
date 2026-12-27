@@ -5,18 +5,18 @@ enum CrashGuard {
     private static let starting = "demarrageEnCours"
     private static let reason = "dernierPlantage"
 
-    /// Renvoie la cause du plantage si le démarrage précédent n'est pas allé au bout.
-    static func begin() -> String? {
+    /// Renvoie la cause si la dernière session s'est mal terminée.
+    static func begin() -> (atLaunch: Bool, detail: String)? {
         let defaults = UserDefaults.standard
         let failed = defaults.bool(forKey: starting)
-        let detail = defaults.string(forKey: reason) ?? "Cause inconnue"
+        let detail = defaults.string(forKey: reason)
         defaults.removeObject(forKey: reason)
         defaults.set(true, forKey: starting)
         NSSetUncaughtExceptionHandler { exception in
             UserDefaults.standard.set("\(exception.name.rawValue) : \(exception.reason ?? "")", forKey: "dernierPlantage")
             UserDefaults.standard.synchronize()
         }
-        return failed ? detail : nil
+        return failed || detail != nil ? (failed, detail ?? "Cause inconnue") : nil
     }
 
     static func end() { UserDefaults.standard.set(false, forKey: starting) }

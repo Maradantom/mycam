@@ -6,6 +6,16 @@ import SwiftUI
 /// Affiche le flux avec LUT, zebra et focus peaking, et calcule l'histogramme.
 final class PreviewRenderer: NSObject, MTKViewDelegate {
     struct Options { var log = false; var zebra: Float?; var peaking = false; var histogram = true }
+    /// Rotation de l'image pour l'écran, en degrés. Elle change quand l'iPhone Duo s'ouvre ou pivote.
+    var angle: CGFloat = 90
+    private var orientation: CGImagePropertyOrientation {
+        switch Int(angle.rounded()) {
+        case 0: return .up
+        case 180: return .down
+        case 270: return .left
+        default: return .right
+        }
+    }
 
     let device = MTLCreateSystemDefaultDevice()
     var options = Options()
@@ -50,7 +60,7 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
         lock.unlock()
         guard let next = pending, let context, let drawable = view.currentDrawable, let buffer = commands?.makeCommandBuffer() else { return }
         let size = view.drawableSize
-        var image = Render.image(next).oriented(.right)
+        var image = Render.image(next).oriented(orientation)
         let scale = max(size.width / image.extent.width, size.height / image.extent.height)
         image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let area = CGRect(origin: .zero, size: size)
@@ -126,18 +136,20 @@ final class PreviewContainer: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
     let metal: MTKView
 
-    init(session: AVCaptureSession, renderer: PreviewRenderer) {
+    init(camera: Camera) {
+        let renderer = camera.preview
         metal = MTKView(frame: .zero, device: renderer.device)
         super.init(frame: .zero)
         backgroundColor = .black
         if let system = layer as? AVCaptureVideoPreviewLayer {
-            system.session = session
+            system.session = camera.session
             system.videoGravity = .resizeAspectFill
+            camera.attach(system)
         }
         metal.framebufferOnly = false
         metal.preferredFramesPerSecond = 60
         metal.colorPixelFormat = .bgra8Unorm
-        metal.alpha = 0
+        metal.alpha = renderer.stats.drawn > 0 ? 1 : 0
         metal.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         metal.delegate = renderer
         addSubview(metal)
@@ -147,11 +159,10 @@ final class PreviewContainer: UIView {
 }
 
 struct PreviewView: UIViewRepresentable {
-    let session: AVCaptureSession
-    let renderer: PreviewRenderer
+    let camera: Camera
     let wideGamut: Bool
 
-    func makeUIView(context: Context) -> PreviewContainer { PreviewContainer(session: session, renderer: renderer) }
+    func makeUIView(context: Context) -> PreviewContainer { PreviewContainer(camera: camera) }
 
     func updateUIView(_ view: PreviewContainer, context: Context) {
         (view.metal.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: wideGamut ? CGColorSpace.displayP3 : CGColorSpace.itur_709)

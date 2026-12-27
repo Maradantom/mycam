@@ -46,6 +46,8 @@ final class Camera: NSObject, ObservableObject {
     @Published var message: String?
     /// Affiché dans le viseur si aucune image n'arrive.
     @Published private(set) var diagnostic: String?
+    /// 90 ou 270 quand l'image est verticale à l'écran.
+    @Published private(set) var previewAngle: CGFloat = 90
 
     let live = Live()
     let preview = PreviewRenderer()
@@ -76,19 +78,26 @@ final class Camera: NSObject, ObservableObject {
     private var recorder: Recorder?
     private var audioTick = 0
 
+    // Utilisés uniquement sur le fil principal
+    private weak var previewLayer: AVCaptureVideoPreviewLayer?
+    private var previewDevice: AVCaptureDevice?
+    private var previewRotation: AVCaptureDevice.RotationCoordinator?
+    private var rotationWatch: NSKeyValueObservation?
+
     private var task: Task<Void, Never>?
     private var clock: Timer?
 
     init(luts: LUTStore) {
         self.luts = luts
         let crash = CrashGuard.begin()
-        let saved = crash == nil ? Settings.load() : Settings()
+        let saved = crash?.atLaunch == true ? Settings() : Settings.load()
         settings = saved
         cur = saved
         super.init()
         if let crash {
             saved.save()
-            message = "MyCam s'est fermée au dernier démarrage. Les réglages ont été remis à zéro.\n\n" + crash
+            message = (crash.atLaunch ? "MyCam s'est fermée au dernier démarrage. Les réglages ont été remis à zéro."
+                                      : "MyCam s'est fermée pendant son utilisation.") + "\n\n" + crash.detail
         }
         preview.onHistogram = { [weak self] in self?.live.histogram = $0 }
         NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
@@ -247,6 +256,10 @@ final class Camera: NSObject, ObservableObject {
 
         applyControls()
         publishCapabilities(d)
+        DispatchQueue.main.async {
+            self.previewDevice = d
+            self.trackPreviewRotation()
+        }
         let corrected = cur
         if corrected != wanted {
             DispatchQueue.main.async {
@@ -459,12 +472,38 @@ final class Camera: NSObject, ObservableObject {
         }
     }
 
-    /// Point touché dans l'aperçu portrait, coordonnées de 0 à 1.
+    // MARK: Orientation de l'aperçu (fil principal)
+
+    func attach(_ layer: AVCaptureVideoPreviewLayer) {
+        previewLayer = layer
+        DispatchQueue.main.async { self.trackPreviewRotation() }
+    }
+
+    /// Le système donne l'angle voulu selon l'écran utilisé (intérieur ou extérieur) et sa position.
+    private func trackPreviewRotation() {
+        guard let device = previewDevice, let layer = previewLayer else { return }
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: layer)
+        previewRotation = coordinator
+        rotationWatch = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak self] source, _ in
+            let angle = source.videoRotationAngleForHorizonLevelPreview
+            DispatchQueue.main.async { self?.setPreviewAngle(angle) }
+        }
+    }
+
+    private func setPreviewAngle(_ angle: CGFloat) {
+        if previewAngle != angle { previewAngle = angle }
+        preview.angle = angle
+        if let connection = previewLayer?.connection, connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
+        }
+    }
+
+    /// Point touché dans l'aperçu.
     func focus(at point: CGPoint) {
+        guard let target = previewLayer?.captureDevicePointConverted(fromLayerPoint: point) else { return }
         queue.async {
             guard let d = self.device, !self.sequencing, (try? d.lockForConfiguration()) != nil else { return }
             defer { d.unlockForConfiguration() }
-            let target = CGPoint(x: point.y, y: 1 - point.x)
             if d.isExposurePointOfInterestSupported {
                 d.exposurePointOfInterest = target
                 if self.cur.iso == nil, self.cur.shutter == nil, self.cur.aperture == nil { d.exposureMode = .continuousAutoExposure }

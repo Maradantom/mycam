@@ -1,7 +1,16 @@
 import SwiftUI
 
+/// Vertical sur les iPhone classiques, toutes les positions sur un grand écran comme celui du Duo ouvert.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        guard let traits = window?.traitCollection else { return .portrait }
+        return traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular ? .all : .portrait
+    }
+}
+
 @main
 struct MyCamApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var luts: LUTStore
     @StateObject private var camera: Camera
     @State private var launching = true
@@ -15,6 +24,7 @@ struct MyCamApp: App {
     var body: some Scene {
         WindowGroup {
             CameraView()
+                .modifier(TestSize())
                 .environmentObject(camera)
                 .environmentObject(camera.live)
                 .environmentObject(luts)
@@ -22,5 +32,23 @@ struct MyCamApp: App {
                 .preferredColorScheme(.dark)
                 .tint(Color.amber)
         }
+    }
+}
+
+/// Dans le simulateur, MYCAM_SIZE=669x951 affiche l'interface à la taille d'un autre écran.
+struct TestSize: ViewModifier {
+    func body(content: Content) -> some View {
+        #if targetEnvironment(simulator)
+        let parts = (ProcessInfo.processInfo.environment["MYCAM_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
+        if parts.count == 2 {
+            GeometryReader { geo in
+                let scale = min(geo.size.width / parts[0], geo.size.height / parts[1])
+                content.frame(width: parts[0], height: parts[1]).border(.gray)
+                    .scaleEffect(scale).position(x: geo.size.width / 2, y: geo.size.height / 2)
+            }
+        } else { content }
+        #else
+        content
+        #endif
     }
 }

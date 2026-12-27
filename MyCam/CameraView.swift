@@ -25,19 +25,57 @@ struct CameraView: View {
     private var s: Settings { camera.settings }
     private var locked: Bool { camera.busy || camera.recording }
 
+    /// Disposition choisie d'après la place disponible, jamais d'après le modèle d'iPhone.
+    private enum Arrangement {
+        case tall      // iPhone classique, écran intérieur du Duo en vertical
+        case squat     // écran trapu : iPhone SE, écran extérieur du Duo
+        case side      // plus large que haut : écran intérieur du Duo en horizontal
+
+        init(_ size: CGSize) {
+            if size.width > size.height { self = .side }
+            else if size.width < 600, size.width / max(size.height, 1) > 0.56 { self = .squat }
+            else { self = .tall }
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            StatusBar()
-            viewfinder
-            VStack(spacing: 10) {
-                ParamStrip(selection: $param)
-                if let param {
-                    ParamDial(param: param).id(param.id + s.lensID + s.mode.rawValue).frame(height: 54)
+        GeometryReader { geo in
+            switch Arrangement(geo.size) {
+            case .tall:
+                VStack(spacing: 0) {
+                    StatusBar()
+                    viewfinder
+                    adjustments.padding(.vertical, 8)
+                    controls(picker: true).frame(maxWidth: 520)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .squat:
+                ZStack(alignment: .bottom) {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) { StatusBar(); modePicker.frame(width: 130).padding(.trailing, 12) }
+                        viewfinder
+                    }
+                    VStack(spacing: 6) {
+                        adjustments
+                        controls(picker: false)
+                    }
+                    .padding(.top, 10)
+                    .background(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .center).ignoresSafeArea())
+                }
+            case .side:
+                HStack(spacing: 0) {
+                    viewfinder
+                    VStack(spacing: 0) {
+                        StatusBar()
+                        Spacer(minLength: 0)
+                        adjustments
+                        Spacer(minLength: 0)
+                        controls(picker: true)
+                    }
+                    .frame(width: min(max(geo.size.width * 0.36, 300), 380))
+                    .padding(.vertical, 8)
                 }
             }
-            .padding(.vertical, 8)
-            .disabled(camera.busy)
-            controls
         }
         .background(Color.black.ignoresSafeArea())
         .onAppear {
@@ -59,17 +97,41 @@ struct CameraView: View {
         } message: { Text(camera.message ?? "") }
     }
 
+    private var adjustments: some View {
+        VStack(spacing: 8) {
+            ParamStrip(selection: $param)
+            if let param {
+                ParamDial(param: param).id(param.id + s.lensID + s.mode.rawValue).frame(height: 54)
+            }
+        }
+        .disabled(camera.busy)
+    }
+
+    private var modePicker: some View {
+        Picker("Mode", selection: $camera.settings.mode) {
+            Text("Photo").tag(CaptureMode.photo)
+            Text("Vidéo").tag(CaptureMode.video)
+        }
+        .pickerStyle(.segmented).disabled(locked)
+    }
+
+    private var frameRatio: CGFloat {
+        let long: CGFloat = s.mode == .photo ? 4 / 3 : 16 / 9
+        let upright = Int(camera.previewAngle.rounded()) % 180 != 0
+        return upright ? 1 / long : long
+    }
+
     private var viewfinder: some View {
-        PreviewView(session: camera.session, renderer: camera.preview, wideGamut: s.mode == .photo)
+        PreviewView(camera: camera, wideGamut: s.mode == .photo)
             .overlay { if s.grid { GridLines() } }
             .overlay { if s.level { LevelLine() } }
             .overlay(alignment: .topLeading) { if s.histogram { HistogramView().padding(10) } }
             .overlay(alignment: .topTrailing) { if s.mode == .video { AudioMeter().padding(10) } }
             .overlay {
-                GeometryReader { geo in
+                ZStack {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture { point in
-                            camera.focus(at: CGPoint(x: point.x / geo.size.width, y: point.y / geo.size.height))
+                            camera.focus(at: point)
                             focusPoint = point
                             Task {
                                 try? await Task.sleep(nanoseconds: 1_200_000_000)
@@ -83,8 +145,8 @@ struct CameraView: View {
                 }
             }
             .overlay { feedback }
-            .overlay(alignment: .bottom) { lensPicker.padding(.bottom, 10) }
-            .aspectRatio(s.mode == .photo ? 3.0 / 4.0 : 9.0 / 16.0, contentMode: .fit)
+            .overlay(alignment: .top) { lensPicker.padding(.top, 8) }
+            .aspectRatio(frameRatio, contentMode: .fit)
             .clipped()
             .overlay { if camera.recording { Rectangle().stroke(.red, lineWidth: 3) } }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -122,7 +184,7 @@ struct CameraView: View {
         .disabled(locked)
     }
 
-    private var controls: some View {
+    private func controls(picker: Bool) -> some View {
         VStack(spacing: 14) {
             HStack {
                 RoundButton(icon: "photo.on.rectangle", label: "Développer") { showEditor = true }
@@ -140,11 +202,7 @@ struct CameraView: View {
                 Spacer()
                 RoundButton(icon: "slider.horizontal.3", label: "Réglages") { showSettings = true }
             }
-            Picker("Mode", selection: $camera.settings.mode) {
-                Text("Photo").tag(CaptureMode.photo)
-                Text("Vidéo").tag(CaptureMode.video)
-            }
-            .pickerStyle(.segmented).frame(width: 200).disabled(locked)
+            if picker { modePicker.frame(width: 200) }
         }
         .padding(.horizontal, 16).padding(.bottom, 8)
         .animation(.none, value: camera.recording)
