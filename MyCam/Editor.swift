@@ -13,6 +13,10 @@ import UniformTypeIdentifiers
     @Published var log = false { didSet { if log != oldValue { reloadVideoFrame() } } }
     @Published var exposure: Float = 0 { didSet { render() } }
     @Published var temperature: Float = 0 { didSet { render() } }
+    @Published var vertical: Float = 0 { didSet { render() } }
+    @Published var horizontal: Float = 0 { didSet { render() } }
+    @Published var rotation: Float = 0 { didSet { render() } }
+    @Published var grain: Float = 0 { didSet { render() } }
     @Published var lutID: String? { didSet { rebuildFilter() } }
     @Published var intensity: Float = 1 { didSet { rebuildFilter() } }
     @Published var working = false
@@ -38,6 +42,9 @@ import UniformTypeIdentifiers
             isRAW = !isVideo && UTType(filenameExtension: original.url.pathExtension)?.conforms(to: .rawImage) == true
             exposure = 0
             temperature = 0
+            vertical = 0
+            horizontal = 0
+            rotation = 0
             if isVideo { reloadVideoFrame() } else { rebuildFilter() }
         } catch { message = error.localizedDescription }
     }
@@ -75,6 +82,17 @@ import UniformTypeIdentifiers
         return image.settingProperties(properties)
     }
 
+    /// Perspective avant la LUT, grain après.
+    private func graded(_ base: CIImage) -> CIImage {
+        var out = base
+        if vertical != 0 || horizontal != 0 || rotation != 0 {
+            out = Perspective.correct(out, up: Perspective.up(vertical: Double(vertical), rotation: Double(rotation)),
+                                      yaw: Double(horizontal) * .pi / 180, focal: 0.72 * Double(max(out.extent.width, out.extent.height)))
+        }
+        out = filter?.applyManaged(out) ?? out
+        return Grain.apply(out, amount: grain)
+    }
+
     private func render() {
         rendering?.cancel()
         rendering = Task {
@@ -87,7 +105,7 @@ import UniformTypeIdentifiers
                 let space = CGColorSpace(name: CGColorSpace.sRGB)
                 if let cg = Render.rawContext.createCGImage(result, from: result.extent, format: .BGRA8, colorSpace: space) { image = UIImage(cgImage: cg) }
             } else if let base = developed(scale: 0.3) {
-                let result = filter?.applyManaged(base) ?? base
+                let result = graded(base)
                 if let cg = Render.photoContext.createCGImage(result, from: result.extent) { image = UIImage(cgImage: cg) }
             }
         }
@@ -107,7 +125,7 @@ import UniformTypeIdentifiers
                 try await Library.saveVideo(output)
             } else {
                 guard let base = developed(scale: 1), let space = CGColorSpace(name: CGColorSpace.displayP3) else { throw LUTError("Image illisible.") }
-                let result = (filter?.applyManaged(base) ?? base).settingProperties(base.properties)
+                let result = graded(base).settingProperties(base.properties)
                 guard let data = Render.photoContext.heifRepresentation(of: result, format: .RGBA8, colorSpace: space) else { throw LUTError("Export impossible.") }
                 try await Library.savePhoto(raw: nil, processed: data)
             }
@@ -275,6 +293,13 @@ struct EditorView: View {
         .onChange(of: item) { _, new in if let new { Task { await editor.open(new) } } }
     }
 
+    private func slider(_ name: String, _ value: Binding<Float>, _ limit: Float) -> some View {
+        VStack(alignment: .leading) {
+            Text("\(name) : " + String(format: "%+.1f°", value.wrappedValue))
+            Slider(value: value, in: -limit...limit)
+        }
+    }
+
     private var adjustments: some View {
         Form {
             Section {
@@ -288,6 +313,13 @@ struct EditorView: View {
                     VStack(alignment: .leading) {
                         Text("Température : " + String(format: "%+.0f K", editor.temperature))
                         Slider(value: $editor.temperature, in: -2000...2000)
+                    }
+                    slider("Verticales", $editor.vertical, 30)
+                    slider("Horizontales", $editor.horizontal, 25)
+                    slider("Rotation", $editor.rotation, 15)
+                    VStack(alignment: .leading) {
+                        Text("Grain : \(Int(editor.grain * 100)) %")
+                        Slider(value: $editor.grain, in: 0...1)
                     }
                 }
                 if editor.lutID != nil { IntensitySlider(value: $editor.intensity) }

@@ -35,6 +35,7 @@ struct CameraView: View {
     @State private var showSettings = false
     @State private var showLUTs = false
     @State private var showEditor = false
+    @State private var showDual = false
     @State private var focusPoint: CGPoint?
     @State private var pinchStart: Double?
 
@@ -102,6 +103,14 @@ struct CameraView: View {
             Orientation.shared.frozen = s.lockedOrientation != nil
             Orientation.shared.start(from: s.lockedOrientation.flatMap { UIInterfaceOrientation(rawValue: $0) })
             #if targetEnvironment(simulator)
+            if let show = ProcessInfo.processInfo.environment["MYCAM_SHOW"] {
+                camera.settings.mode = show == "video" ? .video : .photo
+                camera.settings.drive = .long
+                camera.settings.rhythm = .lapse
+                camera.settings.waveform = true
+                camera.settings.falseColor = show == "aides"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { showSettings = show != "aides" }
+            }
             // MYCAM_ORIENTATION=3 affiche le paysage, le simulateur n'ayant pas de capteur de mouvement.
             if let value = ProcessInfo.processInfo.environment["MYCAM_ORIENTATION"].flatMap({ Int($0) }) {
                 camera.settings.photoRatio = .wide
@@ -114,12 +123,27 @@ struct CameraView: View {
         .onChange(of: phase) { old, new in
             if new == .background { camera.stop(); Orientation.shared.stop() }
             if new == .active { Orientation.shared.start(from: nil) }
-            if new == .active, old != .active { camera.start() }
+            if new == .active, old != .active, !showDual { camera.start() }
         }
         .onCameraCaptureEvent { event in
             if event.phase == .ended { camera.shutterPressed() }
         }
-        .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(isPresented: $showSettings) {
+            SettingsView {
+                showSettings = false
+                camera.stop()
+                Orientation.shared.frozen = true
+                // Laisse le panneau se fermer avant d'ouvrir l'écran.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showDual = true }
+            }
+        }
+        .fullScreenCover(isPresented: $showDual) {
+            DualView(angle: camera.previewAngle) {
+                showDual = false
+                Orientation.shared.frozen = s.lockedOrientation != nil
+                camera.start()
+            }
+        }
         .sheet(isPresented: $showLUTs) { LUTView() }
         .fullScreenCover(isPresented: $showEditor) { EditorView() }
         .alert("MyCam", isPresented: Binding(get: { camera.message != nil }, set: { if !$0 { camera.message = nil } })) {
@@ -150,21 +174,40 @@ struct CameraView: View {
         Color.black
             .aspectRatio(CGFloat(s.displayRatio(upright: camera.upright)), contentMode: .fit)
             .overlay { PreviewView(camera: camera, wideGamut: s.mode == .photo) }
+            .overlay {
+                if let ghost = camera.ghost, s.mode == .photo {
+                    Image(uiImage: ghost).resizable().scaledToFill().opacity(0.4).allowsHitTesting(false)
+                }
+            }
             .overlay { if s.grid { GridLines() } }
             .overlay { if s.level { LevelLine(interface: camera.interface) } }
-            .overlay(alignment: .topLeading) { if s.histogram { HistogramView().padding(10) } }
+            .overlay(alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if s.histogram { HistogramView() }
+                    if s.waveform { WaveformView() }
+                }
+                .padding(10)
+            }
             .overlay(alignment: .topTrailing) { if s.mode == .video { AudioMeter().padding(10) } }
             .overlay {
                 ZStack {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture { point in
                             camera.focus(at: point)
-                            focusPoint = point
-                            Task {
-                                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                                if focusPoint == point { focusPoint = nil }
-                            }
+                            show(point)
                         }
+                        .gesture(LongPressGesture(minimumDuration: 0.6).sequenced(before: DragGesture(minimumDistance: 0))
+                            .onChanged { value in
+                                guard case .second(true, let drag?) = value, focusPoint != drag.startLocation else { return }
+                                let point = drag.startLocation
+                                camera.focus(at: point)
+                                show(point)
+                                Task {
+                                    // Le temps que la mise au point et l'exposition se fassent.
+                                    try? await Task.sleep(nanoseconds: 900_000_000)
+                                    camera.setHold(true)
+                                }
+                            })
                         .simultaneousGesture(MagnifyGesture()
                             .onChanged { value in
                                 let start = pinchStart ?? s.zoom
@@ -179,10 +222,19 @@ struct CameraView: View {
                 }
             }
             .overlay { feedback }
+            .overlay(alignment: .trailing) { if s.rack, camera.caps.manualFocus { FocusRack().padding(.trailing, 8) } }
             .overlay(alignment: .bottom) { if lenses { LensPicker().padding(.bottom, 8) } }
             .clipped()
             .overlay { if camera.recording { Rectangle().stroke(.red, lineWidth: 3) } }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+    }
+
+    private func show(_ point: CGPoint) {
+        focusPoint = point
+        Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if focusPoint == point { focusPoint = nil }
+        }
     }
 
     @ViewBuilder private var feedback: some View {
@@ -213,12 +265,7 @@ struct CameraView: View {
                 Spacer()
                 shutter
                 Spacer()
-                RoundButton(icon: "square.stack.3d.up", label: "Bracketing", active: s.bracket != .off && s.mode == .photo) {
-                    let all = Bracket.allCases
-                    let index = all.firstIndex(of: s.bracket) ?? 0
-                    camera.settings.bracket = all[(index + 1) % all.count]
-                }
-                .disabled(s.mode == .video)
+                DriveMenu()
                 Spacer()
                 RoundButton(icon: "slider.horizontal.3", label: "Réglages") { showSettings = true }
             }
@@ -288,12 +335,12 @@ struct LensPicker: View {
     @EnvironmentObject var camera: Camera
 
     var body: some View {
-        let active = camera.activeFocal
+        let active = camera.settings.lensID
         HStack(spacing: 0) {
-            ForEach(camera.focals) { focal in
-                let on = focal == active
-                Button { camera.select(focal) } label: {
-                    Text(label(on ? camera.magnification : focal.factor) + (on ? "×" : ""))
+            ForEach(camera.lenses) { lens in
+                let on = lens.id == active
+                Button { camera.select(lens) } label: {
+                    Text(label(on ? camera.magnification : lens.factor) + (on ? "×" : ""))
                         .font(.system(size: on ? 12 : 11, weight: .semibold)).monospacedDigit()
                         .foregroundStyle(on ? Color.amber : .white)
                         .frame(width: on ? 32 : 26, height: on ? 32 : 26)
@@ -302,7 +349,7 @@ struct LensPicker: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Objectif \(label(focal.factor))")
+                .accessibilityLabel("Objectif \(label(lens.factor))")
             }
         }
         .disabled(camera.busy || camera.recording)
@@ -327,6 +374,14 @@ struct FrameTools: View {
         let s = camera.settings
         let vertical = camera.upright != s.ratioFlipped
         HStack(spacing: 4) {
+            PresetMenu()
+            if camera.held {
+                Button { camera.setHold(false) } label: {
+                    Text("AE/AF").foregroundStyle(.black).padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.amber, in: RoundedRectangle(cornerRadius: 4)).frame(minHeight: 32)
+                }
+                .accessibilityLabel("Libérer l'exposition et la mise au point")
+            }
             Menu {
                 Picker("Format", selection: ratio) {
                     ForEach(FrameRatio.allCases) { Text($0.label(vertical: vertical)).tag($0) }
@@ -364,17 +419,22 @@ struct StatusBar: View {
             if s.mode == .photo {
                 Text(s.photoFormat.label)
                 if s.fullResolution, !s.photoFormat.isBayer { Text("48 MP") }
-                if s.bracket == .exposure { Text("AEB \(s.bracketCount)×" + String(format: "%.1f", s.bracketStep) + (s.bracketMerge ? " HDR" : "")).foregroundStyle(Color.amber) }
-                if s.bracket == .focus { Text("MAP ×\(s.bracketCount)").foregroundStyle(Color.amber) }
-                if s.timer > 0 { Label("\(s.timer)s", systemImage: "timer") }
+                if s.drive == .burst { Text("Rafale \(s.burstCount)").foregroundStyle(Color.amber) }
+                if s.drive == .long { Text("Pose \(s.longSeconds) s").foregroundStyle(Color.amber) }
+                if s.drive == .multi { Text("Multi \(camera.multiTaken)/\(s.multiCount)").foregroundStyle(Color.amber) }
+                if s.drive == .exposure { Text("AEB \(s.bracketCount)×" + String(format: "%.1f", s.bracketStep) + (s.bracketMerge ? " HDR" : "")).foregroundStyle(Color.amber) }
+                if s.drive == .focus { Text("MAP ×\(s.bracketCount)").foregroundStyle(Color.amber) }
             } else {
                 if camera.recording {
                     Text(String(format: "● %02d:%02d", live.recordedSeconds / 60, live.recordedSeconds % 60)).foregroundStyle(.red)
                 }
-                Text("\(s.uhd ? "4K" : "HD") \(s.fps)")
+                Text("\(s.uhd ? "4K" : "HD") \(s.rate)")
+                if s.rhythm == .slow { Text("→ \(s.fps)").foregroundStyle(Color.amber) }
+                if s.rhythm == .lapse { Text("×\(Int((s.lapseSeconds * Double(s.fps)).rounded()))").foregroundStyle(Color.amber) }
                 Text(s.codec.label)
                 Text(s.color.label).foregroundStyle(s.color.isLog ? Color.amber : .white)
             }
+            if s.timer > 0 { Label("\(s.timer)s", systemImage: "timer") }
             Spacer(minLength: 0)
             if let lut = luts.lut(s.lutID) {
                 Text(s.lutBake ? "LUT incrustée" : "LUT \(lut.name)").foregroundStyle(s.lutBake ? Color.red : Color.amber)

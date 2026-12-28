@@ -9,6 +9,7 @@ import UIKit
     private(set) var current: UIInterfaceOrientation = .portrait
     var onChange: ((UIInterfaceOrientation) -> Void)?
     var frozen = false
+    private(set) var gravity: SIMD3<Double>?
 
     private let motion = CMMotionManager()
     private var candidate: UIInterfaceOrientation = .portrait
@@ -20,7 +21,10 @@ import UIKit
         motion.deviceMotionUpdateInterval = 0.1
         motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
             guard let g = data?.gravity else { return }
-            MainActor.assumeIsolated { self?.update(g.x, g.y, g.z) }
+            MainActor.assumeIsolated {
+                self?.gravity = SIMD3(g.x, g.y, g.z)
+                self?.update(g.x, g.y, g.z)
+            }
         }
     }
 

@@ -56,14 +56,71 @@ enum VideoCodec: String, Codable, CaseIterable, Identifiable {
     var isProRes: Bool { self != .hevc }
 }
 
-enum Bracket: String, Codable, CaseIterable, Identifiable {
-    case off, exposure, focus
+/// Ce que fait le déclencheur en photo.
+enum Drive: String, Codable, CaseIterable, Identifiable {
+    case single, burst, exposure, focus, long, multi
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .single: return "Vue par vue"
+        case .burst: return "Rafale"
+        case .exposure: return "Bracketing d'exposition"
+        case .focus: return "Empilement de mise au point"
+        case .long: return "Pose longue"
+        case .multi: return "Exposition multiple"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .single: return "camera"
+        case .burst: return "square.stack.3d.down.right"
+        case .exposure: return "plusminus"
+        case .focus: return "square.3.layers.3d"
+        case .long: return "water.waves"
+        case .multi: return "square.on.square"
+        }
+    }
+}
+
+/// Rythme d'enregistrement en vidéo.
+enum Rhythm: String, Codable, CaseIterable, Identifiable {
+    case normal, slow, lapse
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .normal: return "Vitesse normale"
+        case .slow: return "Ralenti"
+        case .lapse: return "Accéléré (timelapse)"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .normal: return "video"
+        case .slow: return "tortoise"
+        case .lapse: return "hare"
+        }
+    }
+}
+
+enum Stabilizer: String, Codable, CaseIterable, Identifiable {
+    case off, standard, cinematic, extended, action
     var id: String { rawValue }
     var label: String {
         switch self {
         case .off: return "Non"
-        case .exposure: return "Exposition"
-        case .focus: return "Mise au point"
+        case .standard: return "Standard"
+        case .cinematic: return "Cinéma"
+        case .extended: return "Cinéma renforcée"
+        case .action: return "Action"
+        }
+    }
+    var mode: AVCaptureVideoStabilizationMode {
+        switch self {
+        case .off: return .off
+        case .standard: return .standard
+        case .cinematic: return .cinematic
+        case .extended: return .cinematicExtended
+        case .action: return .cinematicExtendedEnhanced
         }
     }
 }
@@ -132,7 +189,16 @@ struct Settings: Codable, Equatable {
     var photoFormat: PhotoFormat = .heif
     var fullResolution = false
     var timer = 0
-    var bracket: Bracket = .off
+    var drive: Drive = .single
+    var burstCount = 10
+    var longSeconds = 4
+    var longTrails = false
+    var multiCount = 2
+    var multiBlend: Blend = .average
+    var focusMerge = true
+    var straighten = false
+    var grain: Float = 0
+    var watermark = ""
     var bracketCount = 3
     var bracketStep: Float = 1
     var bracketMerge = true
@@ -144,7 +210,17 @@ struct Settings: Codable, Equatable {
     var fps = 25
     var codec: VideoCodec = .hevc
     var color: VideoColor = .standard
-    var stabilization = false
+    var stabilizer: Stabilizer = .off
+    var rhythm: Rhythm = .normal
+    var slowFPS = 120
+    var lapseSeconds: Double = 1
+    var micID = ""
+    var toFolder = false
+    // Bascule de point
+    var rack = false
+    var rackSeconds: Double = 1.5
+    var rackA: Float?
+    var rackB: Float?
     // LUT
     var lutID: String?
     var lutIntensity: Float = 1
@@ -157,7 +233,11 @@ struct Settings: Codable, Equatable {
     var zebra = false
     var zebraLevel: Float = 0.95
     var peaking = false
+    var falseColor = false
+    var waveform = false
 
+    /// Cadence du capteur : en ralenti, elle est bien plus haute que celle du fichier.
+    var rate: Int { rhythm == .slow ? slowFPS : fps }
     var isLog: Bool { mode == .video && color.isLog }
     var ratio: FrameRatio { mode == .photo ? photoRatio : videoRatio }
 
@@ -170,8 +250,8 @@ struct Settings: Codable, Equatable {
         return upright != ratioFlipped ? 1 / value : value
     }
 
-    static func load() -> Settings {
-        guard let data = UserDefaults.standard.data(forKey: "settings"),
+    static func load(_ key: String = "settings") -> Settings {
+        guard let data = UserDefaults.standard.data(forKey: key),
               let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let base = try? JSONEncoder().encode(Settings()),
               var all = (try? JSONSerialization.jsonObject(with: base)) as? [String: Any] else { return Settings() }
@@ -181,13 +261,14 @@ struct Settings: Codable, Equatable {
               let value = try? JSONDecoder().decode(Settings.self, from: merged) else { return Settings() }
         return value
     }
-    func save() {
-        if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: "settings") }
+    func save(_ key: String = "settings") {
+        if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: key) }
     }
     /// Vrai si le changement impose de reconfigurer la session, et pas seulement un réglage.
     func needsReconfiguration(from old: Settings) -> Bool {
         mode != old.mode || lensID != old.lensID || uhd != old.uhd || fps != old.fps
-            || codec != old.codec || color != old.color || stabilization != old.stabilization
+            || codec != old.codec || color != old.color || stabilizer != old.stabilizer
+            || rhythm != old.rhythm || slowFPS != old.slowFPS || micID != old.micID || (drive == .long) != (old.drive == .long)
             || photoFormat != old.photoFormat || fullResolution != old.fullResolution
     }
 }

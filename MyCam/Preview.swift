@@ -5,10 +5,12 @@ import SwiftUI
 
 /// Affiche le flux avec LUT, zebra et focus peaking, et calcule l'histogramme.
 final class PreviewRenderer: NSObject, MTKViewDelegate {
-    struct Options { var log = false; var zebra: Float?; var peaking = false; var histogram = true }
+    struct Options { var log = false; var zebra: Float?; var peaking = false; var histogram = true
+        var falseColor = false; var waveform = false; var grain: Float = 0 }
     /// Rotation de l'image pour l'écran, en degrés. Elle change quand l'iPhone Duo s'ouvre ou pivote.
     var angle: CGFloat = 90
-    private var orientation: CGImagePropertyOrientation {
+    private var orientation: CGImagePropertyOrientation { Self.orientation(angle) }
+    static func orientation(_ angle: CGFloat) -> CGImagePropertyOrientation {
         switch Int(angle.rounded()) {
         case 0: return .up
         case 180: return .down
@@ -20,6 +22,7 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
     let device = MTLCreateSystemDefaultDevice()
     var options = Options()
     var onHistogram: (([SIMD3<Float>]) -> Void)?
+    var onWaveform: ((CGImage) -> Void)?
 
     private lazy var commands = device?.makeCommandQueue()
     private lazy var context: CIContext? = device.map {
@@ -71,6 +74,9 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
         if let lut { image = lut.applyRaw(image) }
         frame += 1
         if options.histogram, frame % 6 == 0 { histogram(image, context) }
+        if options.waveform, frame % 6 == 3, let made = Waveform.make(image, context) { onWaveform?(made) }
+        if options.grain > 0 { image = Grain.apply(image, amount: options.grain, seed: frame) }
+        if options.falseColor { image = FalseColor.apply(gray(signal), log: options.log) }
         if options.peaking { image = peaking(signal, over: image) }
         if let level = options.zebra { image = zebra(signal, over: image, level: level) }
 
@@ -220,7 +226,7 @@ extension PreviewRenderer {
         let spot = CIImage(color: CIColor(red: 0.95, green: 0.6, blue: 0.2)).cropped(to: CGRect(x: 200, y: 200, width: 500, height: 400))
         CIContext().render(spot.composited(over: gradient), to: made)
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.push(made) }
-        if ProcessInfo.processInfo.environment["MYCAM_TEST"] == "fusion" { DispatchQueue.global().async { Fusion.selfTest() } }
+        if ProcessInfo.processInfo.environment["MYCAM_TEST"] == "fusion" { DispatchQueue.global().async { Fusion.selfTest(); SelfTest.run() } }
     }
 }
 #endif

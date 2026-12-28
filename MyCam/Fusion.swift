@@ -1,6 +1,7 @@
 import CoreImage
 import Metal
 import Vision
+import simd
 
 /// Fusionne plusieurs expositions en une seule image (méthode de Mertens : pyramides laplaciennes).
 /// Chaque zone vient surtout de la vue où elle est bien exposée. Aucun fichier HDR intermédiaire.
@@ -12,7 +13,7 @@ enum Fusion {
         let device: MTLDevice
         let commands: MTLCommandQueue
         let context: CIContext
-        let weigh, down, add, base, collapse, top: MTLComputePipelineState
+        let weigh, sharp, down, add, base, collapse, top: MTLComputePipelineState
     }
 
     private static func makeEngine() throws -> Engine {
@@ -26,12 +27,12 @@ enum Fusion {
             return try device.makeComputePipelineState(function: function)
         }
         return Engine(device: device, commands: commands, context: CIContext(mtlDevice: device, options: [.cacheIntermediates: false]),
-                      weigh: try pipeline("weigh"), down: try pipeline("down"), add: try pipeline("add"),
+                      weigh: try pipeline("weigh"), sharp: try pipeline("sharp"), down: try pipeline("down"), add: try pipeline("add"),
                       base: try pipeline("base"), collapse: try pipeline("collapse"), top: try pipeline("top"))
     }
 
     /// `evs` : décalage d'exposition de chaque image. La première sert de référence pour l'alignement.
-    static func merge(_ inputs: [CIImage], evs: [Float]) throws -> CIImage {
+    static func merge(_ inputs: [CIImage], evs: [Float], focus: Bool = false) throws -> CIImage {
         guard let first = inputs.first, inputs.count == evs.count, inputs.count > 1,
               let space = CGColorSpace(name: CGColorSpace.displayP3) else { throw LUTError("Pas assez d'images à fusionner.") }
         let engine = try makeEngine()
@@ -41,7 +42,8 @@ enum Fusion {
         let width = Int(normalized[0].extent.width), height = Int(normalized[0].extent.height)
         guard width > 64, height > 64 else { throw LUTError("Images trop petites pour la fusion.") }
         let area = CGRect(x: 0, y: 0, width: width, height: height)
-        let images = align(normalized.map { $0.clampedToExtent().cropped(to: area) }, evs: evs, context: engine.context)
+        let ready = normalized.map { $0.clampedToExtent().cropped(to: area) }
+        let images = focus ? register(ready, context: engine.context) : align(ready, evs: evs, context: engine.context)
 
         var sizes = [(width, height)]
         while min(sizes.last!.0, sizes.last!.1) > 16, sizes.count < 11 {
@@ -83,7 +85,7 @@ enum Fusion {
             try autoreleasepool {
                 engine.context.render(image, to: loaded, commandBuffer: nil, bounds: area, colorSpace: space)
                 try run { encoder in
-                    dispatch(encoder, engine.weigh, [loaded, pyramid[0]])
+                    dispatch(encoder, focus ? engine.sharp : engine.weigh, [loaded, pyramid[0]])
                     for l in levels.dropFirst() { dispatch(encoder, engine.down, [pyramid[l - 1], pyramid[l]]) }
                     for l in levels {
                         let last = l == levels.last
@@ -137,6 +139,35 @@ enum Fusion {
         }
     }
 
+    /// Changer la mise au point change aussi un peu le cadrage : on recale taille et position.
+    private static func register(_ images: [CIImage], context: CIContext) -> [CIImage] {
+        let extent = images[0].extent
+        let small = min(1, 1200 / max(extent.width, extent.height))
+        func reduced(_ image: CIImage) -> CGImage? {
+            let i = image.transformed(by: CGAffineTransform(scaleX: small, y: small))
+            return context.createCGImage(i, from: i.extent.integral)
+        }
+        guard let reference = reduced(images[0]) else { return images }
+        return images.indices.map { i in
+            guard i > 0, let other = reduced(images[i]) else { return images[i] }
+            let request = VNHomographicImageRegistrationRequest(targetedCGImage: other)
+            guard (try? VNImageRequestHandler(cgImage: reference).perform([request])) != nil,
+                  let h = request.results?.first?.warpTransform else { return images[i] }
+            func move(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                let p = h * SIMD3<Float>(Float(x * small), Float(y * small), 1)
+                return CGPoint(x: CGFloat(p.x / p.z) / small, y: CGFloat(p.y / p.z) / small)
+            }
+            let w = extent.width, t = extent.height
+            let from = [CGPoint(x: 0, y: t), CGPoint(x: w, y: t), .zero, CGPoint(x: w, y: 0)]
+            let to = from.map { move($0.x, $0.y) }
+            guard zip(from, to).allSatisfy({ hypot($0.x - $1.x, $0.y - $1.y) < w * 0.08 }) else { return images[i] }
+            func v(_ p: CGPoint) -> CIVector { CIVector(x: p.x, y: p.y) }
+            return images[i].applyingFilter("CIPerspectiveTransform", parameters: [
+                "inputTopLeft": v(to[0]), "inputTopRight": v(to[1]), "inputBottomLeft": v(to[2]), "inputBottomRight": v(to[3])])
+                .composited(over: images[0]).cropped(to: extent)
+        }
+    }
+
     private static let source = """
     #include <metal_stdlib>
     using namespace metal;
@@ -160,6 +191,21 @@ enum Fusion {
         float3 e = exp(-12.5 * (c - 0.5) * (c - 0.5));
         float w = (contrast + 0.05) * (saturation + 0.1) * e.r * e.g * e.b * 40.0 + 0.001;
         dst.write(float4(c, w), g);
+    }
+    // Empilement de mise au point : le poids est la netteté autour du pixel.
+    kernel void sharp(texture2d<float, access::sample> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]],
+                      uint2 g [[thread_position_in_grid]]) {
+        float2 p = float2(g) + 0.5;
+        float e = 0;
+        for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+            float2 q = p + float2(x, y) * 2.0;
+            float l = 4.0 * gray(src.sample(lin, q, level(0)).rgb);
+            l -= gray(src.sample(lin, q + float2(1, 0), level(0)).rgb) + gray(src.sample(lin, q - float2(1, 0), level(0)).rgb);
+            l -= gray(src.sample(lin, q + float2(0, 1), level(0)).rgb) + gray(src.sample(lin, q - float2(0, 1), level(0)).rgb);
+            e += abs(l);
+        }
+        e /= 25.0;
+        dst.write(float4(clamp(src.sample(lin, p, level(0)).rgb, 0.0, 1.0), min(e * e * 400.0, 50.0) + 0.0005), g);
     }
     kernel void down(texture2d<float, access::read> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]],
                      uint2 g [[thread_position_in_grid]]) {

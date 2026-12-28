@@ -154,6 +154,16 @@ enum Looks {
             grade($0, contrast: 0.25, saturation: 0.85, shadows: SIMD3(0.01, 0.01, 0.02), highlights: SIMD3(0.03, 0.015, -0.02), lift: 0.045) }),
         LUT(id: "archi", name: "Archi claire", kind: .look {
             grade($0 * 1.06, contrast: 0.2, saturation: 0.9, shadows: SIMD3(0, 0.005, 0.01), highlights: SIMD3(0, 0, 0)) }),
+        LUT(id: "chaud", name: "Argentique chaud", kind: .look {
+            grade($0, contrast: 0.35, saturation: 1.05, shadows: SIMD3(0.015, 0.005, -0.01), highlights: SIMD3(0.05, 0.02, -0.045), lift: 0.03) }),
+        LUT(id: "froid", name: "Argentique froid", kind: .look {
+            grade($0, contrast: 0.35, saturation: 0.9, shadows: SIMD3(-0.015, 0.01, 0.03), highlights: SIMD3(-0.02, 0.01, 0.02), lift: 0.03) }),
+        LUT(id: "diapo", name: "Diapositive", kind: .look {
+            grade($0, contrast: 0.85, saturation: 1.3, shadows: SIMD3(-0.01, -0.005, 0.01), highlights: SIMD3(0.01, 0.005, -0.01)) }),
+        LUT(id: "fane", name: "Tirage fané", kind: .look {
+            grade($0, contrast: 0.05, saturation: 0.65, shadows: SIMD3(0.03, 0.015, 0.03), highlights: SIMD3(0.02, 0.01, -0.05), lift: 0.09) }),
+        LUT(id: "nbdur", name: "Noir et blanc dur", kind: .look {
+            grade($0, contrast: 1, saturation: 0, shadows: SIMD3(-0.03, -0.03, -0.03), highlights: SIMD3(0.03, 0.03, 0.03)) }),
         LUT(id: "nb", name: "Noir et blanc", kind: .look {
             grade($0, contrast: 0.7, saturation: 0, shadows: SIMD3(0, 0, 0), highlights: SIMD3(0, 0, 0)) }),
     ]
@@ -247,7 +257,8 @@ enum Render {
     }
 
     /// `crop` est exprimé dans le sens du capteur. Sans LUT, les étiquettes de couleur (log compris) sont conservées.
-    static func bake(_ input: CVPixelBuffer, into output: CVPixelBuffer, with filter: CubeFilter?, crop: CGRect? = nil) {
+    static func bake(_ input: CVPixelBuffer, into output: CVPixelBuffer, with filter: CubeFilter?, crop: CGRect? = nil,
+                     grain: Float = 0, seed: Int = 0) {
         if filter != nil { tagRec709(output) } else {
             CVBufferRemoveAllAttachments(output)
             CVBufferPropagateAttachments(input, output)
@@ -257,7 +268,8 @@ enum Render {
         if let crop {
             source = source.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
         }
-        rawContext.render(filter?.applyRaw(source) ?? source, to: output, bounds: source.extent, colorSpace: nil)
+        let graded = Grain.apply(filter?.applyRaw(source) ?? source, amount: grain, seed: seed)
+        rawContext.render(graded, to: output, bounds: source.extent, colorSpace: nil)
     }
 
     /// Plus grand rectangle centré de ce rapport, en coordonnées paires (exigé par les codecs vidéo).
