@@ -142,10 +142,14 @@ final class PreviewContainer: UIView {
         super.init(frame: .zero)
         backgroundColor = .black
         if let system = layer as? AVCaptureVideoPreviewLayer {
-            system.session = camera.session
             system.videoGravity = .resizeAspectFill
-            camera.attach(system)
             self.camera = camera
+            // Brancher la session fait tourner la boucle d'événements : interdit pendant une mise en page SwiftUI.
+            DispatchQueue.main.async { [weak self] in
+                system.session = camera.session
+                camera.attach(system)
+                self?.reportGeometry()
+            }
         }
         metal.framebufferOnly = false
         metal.preferredFramesPerSecond = 60
@@ -184,10 +188,22 @@ struct PreviewView: UIViewRepresentable {
     let camera: Camera
     let wideGamut: Bool
 
-    func makeUIView(context: Context) -> PreviewContainer { PreviewContainer(camera: camera) }
+    /// Cadre jetable : SwiftUI en crée un par disposition, et l'unique aperçu passe de l'un à l'autre.
+    final class Host: UIView {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            subviews.first?.frame = bounds
+        }
+    }
 
-    func updateUIView(_ view: PreviewContainer, context: Context) {
-        (view.metal.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: wideGamut ? CGColorSpace.displayP3 : CGColorSpace.itur_709)
+    func makeUIView(context: Context) -> Host {
+        let host = Host()
+        host.addSubview(camera.screen)
+        return host
+    }
+
+    func updateUIView(_ view: Host, context: Context) {
+        (camera.screen.metal.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: wideGamut ? CGColorSpace.displayP3 : CGColorSpace.itur_709)
     }
 }
 

@@ -146,8 +146,7 @@ struct CameraView: View {
     }
 
     private func viewfinder(lenses: Bool = true, alignment: Alignment = .top) -> some View {
-        // Le cadre vide donne la taille, la vue caméra ne fait que le remplir : si elle participait au calcul,
-        // SwiftUI plantait en pleine rotation (mise en page qui dépend d'elle-même).
+        // Le cadre vide donne la taille, la vue caméra ne fait que le remplir.
         Color.black
             .aspectRatio(CGFloat(s.displayRatio(upright: camera.upright)), contentMode: .fit)
             .overlay { PreviewView(camera: camera, wideGamut: s.mode == .photo) }

@@ -51,6 +51,7 @@ Files d'exécution dans `Camera` : la session se configure sur `queue`, les imag
 - AVFoundation lève des exceptions que Swift ne peut pas rattraper : toujours vérifier la prise en charge (`isXxxSupported`, bornes ISO/vitesse, listes de formats) avant d'écrire une propriété.
 - `deliversPreviewSizedOutputBuffers` ne se modifie qu'après avoir mis `automaticallyConfiguresOutputBufferDimensions` à `false`. C'était le plantage des premières versions.
 - Une LUT log doit recevoir le signal brut : garder les contextes Core Image sans gestion des couleurs.
+- `AVCaptureVideoPreviewLayer.session = …` fait tourner la boucle d'événements : jamais dans `makeUIView`. L'aperçu (`Camera.screen`) est unique et réutilisé, sinon l'app plante en tournant.
 - RAW Bayer : objectif physique, sans zoom, priorité `.speed`.
 
 ## État au 28 décembre 2026
@@ -59,5 +60,3 @@ Files d'exécution dans `Camera` : la session se configure sur `queue`, les imag
 - Vérifié au simulateur seulement : disposition, paysage, fusion sur images de synthèse. À vérifier sur l'iPhone : changement d'objectif, sens des photos et vidéos en paysage, recadrage vidéo, fusion réelle.
 - Jamais testés sur l'iPhone : RAW, ProRAW, Log, ProRes, LUT incrustée, export depuis Développer, `mycam.sh auto`.
 - La branche `essai` compile et teste sans rien publier. `MYCAM_ORIENTATION=3` (ou 4) affiche le paysage au simulateur.
-
-Piège ajouté : la vue caméra (UIKit) ne doit jamais donner sa taille à SwiftUI. Le viseur est un cadre `Color.black` au bon rapport, l'aperçu est en `overlay`. Sinon l'app plante en tournant.

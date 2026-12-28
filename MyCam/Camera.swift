@@ -539,6 +539,9 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
 
     // MARK: Orientation de l'aperçu (fil principal)
 
+    /// Un seul aperçu pour toute la vie de l'app. En recréer un à chaque rotation faisait planter l'app.
+    @MainActor private(set) lazy var screen = PreviewContainer(camera: self)
+
     func attach(_ layer: AVCaptureVideoPreviewLayer) {
         previewLayer = layer
         DispatchQueue.main.async { self.trackPreviewRotation() }
