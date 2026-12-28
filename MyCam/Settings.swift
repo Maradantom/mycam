@@ -68,10 +68,58 @@ enum Bracket: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Cadrage. Le sens (vertical ou horizontal) suit l'écran, sauf si on l'inverse.
+enum FrameRatio: String, Codable, CaseIterable, Identifiable {
+    case native, wide, classic, standard, large, square, univisium, scope
+    var id: String { rawValue }
+    /// Grand côté divisé par petit côté.
+    private var sides: (Double, Double)? {
+        switch self {
+        case .native: return nil
+        case .wide: return (16, 9)
+        case .classic: return (3, 2)
+        case .standard: return (4, 3)
+        case .large: return (5, 4)
+        case .square: return (1, 1)
+        case .univisium: return (2, 1)
+        case .scope: return (2.39, 1)
+        }
+    }
+    var value: Double? { sides.map { $0.0 / $0.1 } }
+    func label(vertical: Bool) -> String {
+        guard let sides else { return "Plein capteur" }
+        func text(_ v: Double) -> String { v == v.rounded() ? "\(Int(v))" : String(v).replacingOccurrences(of: ".", with: ",") }
+        return vertical ? "\(text(sides.1)):\(text(sides.0))" : "\(text(sides.0)):\(text(sides.1))"
+    }
+}
+
+enum ButtonLook: String, Codable, CaseIterable, Identifiable {
+    case filled, glass, outline, clear
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .filled: return "Pleins"
+        case .glass: return "Verre"
+        case .outline: return "Contour"
+        case .clear: return "Transparents"
+        }
+    }
+}
+
 /// Tous les réglages, sauvegardés entre deux lancements. `nil` veut dire AUTO.
 struct Settings: Codable, Equatable {
     var mode: CaptureMode = .photo
     var lensID = ""
+    var zoom: Double = 1
+    // Cadrage et rotation
+    var photoRatio: FrameRatio = .native
+    var videoRatio: FrameRatio = .native
+    var ratioFlipped = false
+    var lockedOrientation: Int?   // UIInterfaceOrientation, nil = rotation automatique
+    // Apparence
+    var accent: UInt32 = 0xFFB021
+    var buttonLook: ButtonLook = .filled
+    var tintedShutter = false
     // Exposition et optique
     var iso: Float?
     var shutter: Double?
@@ -87,6 +135,8 @@ struct Settings: Codable, Equatable {
     var bracket: Bracket = .off
     var bracketCount = 3
     var bracketStep: Float = 1
+    var bracketMerge = true
+    var bracketKeep = true
     var intervalShots = 1
     var intervalSeconds = 5
     // Vidéo
@@ -109,10 +159,26 @@ struct Settings: Codable, Equatable {
     var peaking = false
 
     var isLog: Bool { mode == .video && color.isLog }
+    var ratio: FrameRatio { mode == .photo ? photoRatio : videoRatio }
+
+    /// Largeur divisée par hauteur, telle qu'affichée. `upright` : l'écran montre l'image à la verticale.
+    func displayRatio(upright: Bool) -> Double {
+        guard let value = ratio.value else {
+            let sensor = mode == .photo ? 4.0 / 3 : 16.0 / 9
+            return upright ? 1 / sensor : sensor
+        }
+        return upright != ratioFlipped ? 1 / value : value
+    }
 
     static func load() -> Settings {
         guard let data = UserDefaults.standard.data(forKey: "settings"),
-              let value = try? JSONDecoder().decode(Settings.self, from: data) else { return Settings() }
+              let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let base = try? JSONEncoder().encode(Settings()),
+              var all = (try? JSONSerialization.jsonObject(with: base)) as? [String: Any] else { return Settings() }
+        // Les réglages ajoutés par une mise à jour prennent leur valeur d'origine, les autres sont gardés.
+        all.merge(saved) { _, kept in kept }
+        guard let merged = try? JSONSerialization.data(withJSONObject: all),
+              let value = try? JSONDecoder().decode(Settings.self, from: merged) else { return Settings() }
         return value
     }
     func save() {

@@ -145,6 +145,7 @@ final class PreviewContainer: UIView {
             system.session = camera.session
             system.videoGravity = .resizeAspectFill
             camera.attach(system)
+            self.camera = camera
         }
         metal.framebufferOnly = false
         metal.preferredFramesPerSecond = 60
@@ -156,6 +157,27 @@ final class PreviewContainer: UIView {
         renderer.onFirstFrame = { [weak self] in self?.metal.alpha = 1 }
     }
     required init?(coder: NSCoder) { nil }
+
+    private weak var camera: Camera?
+    private var geometry: NSKeyValueObservation?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        geometry = window?.windowScene?.observe(\.effectiveGeometry, options: [.initial, .new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.reportGeometry() }
+        }
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        reportGeometry()
+    }
+    private func reportGeometry() {
+        guard let scene = window?.windowScene else { return }
+        let large = traitCollection.horizontalSizeClass == .regular && traitCollection.verticalSizeClass == .regular
+        let orientation = scene.effectiveGeometry.interfaceOrientation
+        // Après la mise en page en cours, pour ne pas modifier l'état pendant un rendu.
+        DispatchQueue.main.async { [weak self] in self?.camera?.interfaceChanged(orientation, large: large) }
+    }
 }
 
 struct PreviewView: UIViewRepresentable {
@@ -182,6 +204,7 @@ extension PreviewRenderer {
         let spot = CIImage(color: CIColor(red: 0.95, green: 0.6, blue: 0.2)).cropped(to: CGRect(x: 200, y: 200, width: 500, height: 400))
         CIContext().render(spot.composited(over: gradient), to: made)
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.push(made) }
+        if ProcessInfo.processInfo.environment["MYCAM_TEST"] == "fusion" { DispatchQueue.global().async { Fusion.selfTest() } }
     }
 }
 #endif

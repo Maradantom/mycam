@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// Vertical sur les iPhone classiques, toutes les positions sur un grand écran comme celui du Duo ouvert.
+/// Position choisie par Orientation sur les iPhone classiques, toutes sur un grand écran comme celui du Duo ouvert.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        guard let traits = window?.traitCollection else { return .portrait }
-        return traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular ? .all : .portrait
+        if let traits = window?.traitCollection, traits.horizontalSizeClass == .regular, traits.verticalSizeClass == .regular { return .all }
+        return Orientation.mask(Orientation.shared.current)
     }
 }
 

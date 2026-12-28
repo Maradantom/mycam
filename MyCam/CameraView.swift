@@ -2,8 +2,23 @@ import AVKit
 import CoreMotion
 import SwiftUI
 
+/// Couleur d'accent choisie dans les réglages.
+enum Theme {
+    nonisolated(unsafe) static var accent: UInt32 = 0xFFB021
+    static let presets: [UInt32] = [0xFFB021, 0xFF453A, 0xFF7AB6, 0xB18CFF, 0x4AA8FF, 0x35D0BA, 0x7ED957, 0xFFFFFF]
+}
+
 extension Color {
-    static let amber = Color(red: 1, green: 0.69, blue: 0.13)
+    init(hex: UInt32) {
+        self.init(red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255)
+    }
+    var hex: UInt32 {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: nil)
+        func part(_ v: CGFloat) -> UInt32 { UInt32((min(max(v, 0), 1) * 255).rounded()) }
+        return part(r) << 16 | part(g) << 8 | part(b)
+    }
+    static var amber: Color { Color(hex: Theme.accent) }
     static let panel = Color(white: 0.11)
 }
 
@@ -21,6 +36,7 @@ struct CameraView: View {
     @State private var showLUTs = false
     @State private var showEditor = false
     @State private var focusPoint: CGPoint?
+    @State private var pinchStart: Double?
 
     private var s: Settings { camera.settings }
     private var locked: Bool { camera.busy || camera.recording }
@@ -44,7 +60,7 @@ struct CameraView: View {
             case .tall:
                 VStack(spacing: 0) {
                     StatusBar()
-                    viewfinder
+                    viewfinder()
                     adjustments.padding(.vertical, 8)
                     controls(picker: true).frame(maxWidth: 520)
                 }
@@ -53,10 +69,11 @@ struct CameraView: View {
                 ZStack(alignment: .bottom) {
                     VStack(spacing: 0) {
                         HStack(spacing: 0) { StatusBar(); modePicker.frame(width: 130).padding(.trailing, 12) }
-                        viewfinder
+                        viewfinder(lenses: false)   // le bas du viseur est recouvert par les commandes
                         Spacer(minLength: 0)
                     }
                     VStack(spacing: 6) {
+                        LensPicker()
                         adjustments
                         controls(picker: false)
                     }
@@ -65,7 +82,7 @@ struct CameraView: View {
                 }
             case .side:
                 HStack(spacing: 0) {
-                    viewfinder
+                    viewfinder(alignment: .center)
                     VStack(spacing: 0) {
                         StatusBar()
                         Spacer(minLength: 0)
@@ -82,9 +99,12 @@ struct CameraView: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             camera.start()
+            Orientation.shared.frozen = s.lockedOrientation != nil
+            Orientation.shared.start(from: s.lockedOrientation.flatMap { UIInterfaceOrientation(rawValue: $0) })
         }
         .onChange(of: phase) { old, new in
-            if new == .background { camera.stop() }
+            if new == .background { camera.stop(); Orientation.shared.stop() }
+            if new == .active { Orientation.shared.start(from: nil) }
             if new == .active, old != .active { camera.start() }
         }
         .onCameraCaptureEvent { event in
@@ -116,16 +136,10 @@ struct CameraView: View {
         .pickerStyle(.segmented).disabled(locked)
     }
 
-    private var frameRatio: CGFloat {
-        let long: CGFloat = s.mode == .photo ? 4 / 3 : 16 / 9
-        let upright = Int(camera.previewAngle.rounded()) % 180 != 0
-        return upright ? 1 / long : long
-    }
-
-    private var viewfinder: some View {
+    private func viewfinder(lenses: Bool = true, alignment: Alignment = .top) -> some View {
         PreviewView(camera: camera, wideGamut: s.mode == .photo)
             .overlay { if s.grid { GridLines() } }
-            .overlay { if s.level { LevelLine() } }
+            .overlay { if s.level { LevelLine(interface: camera.interface) } }
             .overlay(alignment: .topLeading) { if s.histogram { HistogramView().padding(10) } }
             .overlay(alignment: .topTrailing) { if s.mode == .video { AudioMeter().padding(10) } }
             .overlay {
@@ -139,6 +153,13 @@ struct CameraView: View {
                                 if focusPoint == point { focusPoint = nil }
                             }
                         }
+                        .simultaneousGesture(MagnifyGesture()
+                            .onChanged { value in
+                                let start = pinchStart ?? s.zoom
+                                pinchStart = start
+                                camera.setZoom(start * value.magnification)
+                            }
+                            .onEnded { _ in pinchStart = nil })
                     if let focusPoint {
                         Rectangle().stroke(Color.amber, lineWidth: 1.5).frame(width: 70, height: 70)
                             .position(focusPoint).allowsHitTesting(false)
@@ -146,11 +167,11 @@ struct CameraView: View {
                 }
             }
             .overlay { feedback }
-            .overlay(alignment: .top) { lensPicker.padding(.top, 8) }
-            .aspectRatio(frameRatio, contentMode: .fit)
+            .overlay(alignment: .bottom) { if lenses { LensPicker().padding(.bottom, 8) } }
+            .aspectRatio(CGFloat(s.displayRatio(upright: camera.upright)), contentMode: .fit)
             .clipped()
             .overlay { if camera.recording { Rectangle().stroke(.red, lineWidth: 3) } }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
     }
 
     @ViewBuilder private var feedback: some View {
@@ -170,19 +191,6 @@ struct CameraView: View {
             Text(camera.progress).font(.headline.monospacedDigit())
                 .padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.7), in: Capsule())
         }
-    }
-
-    private var lensPicker: some View {
-        HStack(spacing: 6) {
-            ForEach(camera.lenses) { lens in
-                Button(lens.label) { camera.settings.lensID = lens.id }
-                    .font(.footnote.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(lens.id == s.lensID ? Color.amber : .white)
-                    .frame(width: 44, height: 44)
-                    .background(.black.opacity(0.55), in: Circle())
-            }
-        }
-        .disabled(locked)
     }
 
     private func controls(picker: Bool) -> some View {
@@ -212,14 +220,14 @@ struct CameraView: View {
     private var shutter: some View {
         Button { camera.shutterPressed() } label: {
             ZStack {
-                Circle().stroke(.white, lineWidth: 4).frame(width: 74, height: 74)
+                Circle().stroke(s.tintedShutter ? Color.amber : .white, lineWidth: 4).frame(width: 74, height: 74)
                 if s.mode == .video {
                     RoundedRectangle(cornerRadius: camera.recording ? 6 : 30).fill(.red)
                         .frame(width: camera.recording ? 30 : 60, height: camera.recording ? 30 : 60)
                 } else if camera.busy {
                     RoundedRectangle(cornerRadius: 6).fill(.white).frame(width: 28, height: 28)
                 } else {
-                    Circle().fill(.white).frame(width: 60, height: 60)
+                    Circle().fill(s.tintedShutter ? Color.amber : .white).frame(width: 60, height: 60)
                 }
             }
         }
@@ -238,10 +246,98 @@ struct RoundButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: 18)).frame(width: 46, height: 46)
-                .foregroundStyle(active ? Color.black : .white)
-                .background(active ? Color.amber : .panel, in: Circle())
+                .modifier(Chip(active: active, look: camera.settings.buttonLook))
         }
         .accessibilityLabel(label)
+        .disabled(camera.busy || camera.recording)
+    }
+}
+
+/// Aspect des boutons ronds, au choix dans les réglages.
+struct Chip: ViewModifier {
+    let active: Bool
+    let look: ButtonLook
+
+    func body(content: Content) -> some View {
+        switch look {
+        case .filled:
+            content.foregroundStyle(active ? Color.black : .white).background(active ? Color.amber : .panel, in: Circle())
+        case .glass:
+            content.foregroundStyle(active ? Color.amber : .white).background(.ultraThinMaterial, in: Circle())
+        case .outline:
+            content.foregroundStyle(active ? Color.amber : .white).contentShape(Circle())
+                .overlay(Circle().stroke(active ? Color.amber : .white.opacity(0.6), lineWidth: 1))
+        case .clear:
+            content.foregroundStyle(active ? Color.amber : .white).contentShape(Circle()).shadow(color: .black.opacity(0.7), radius: 3)
+        }
+    }
+}
+
+struct LensPicker: View {
+    @EnvironmentObject var camera: Camera
+
+    var body: some View {
+        let active = camera.activeFocal
+        HStack(spacing: 0) {
+            ForEach(camera.focals) { focal in
+                let on = focal == active
+                Button { camera.select(focal) } label: {
+                    Text(label(on ? camera.magnification : focal.factor) + (on ? "×" : ""))
+                        .font(.system(size: on ? 12 : 11, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(on ? Color.amber : .white)
+                        .frame(width: on ? 32 : 26, height: on ? 32 : 26)
+                        .background(.black.opacity(0.5), in: Circle())
+                        .frame(width: 40, height: 44)        // zone de toucher, plus grande que le rond
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Objectif \(label(focal.factor))")
+            }
+        }
+        .disabled(camera.busy || camera.recording)
+        .sensoryFeedback(.selection, trigger: active)
+    }
+
+    private func label(_ value: Double) -> String {
+        let v = (value * 10).rounded() / 10
+        return (v == v.rounded() ? "\(Int(v))" : String(format: "%.1f", v)).replacingOccurrences(of: ".", with: ",")
+    }
+}
+
+/// Accès rapide au format d'image et au verrou de rotation.
+struct FrameTools: View {
+    @EnvironmentObject var camera: Camera
+
+    private var ratio: Binding<FrameRatio> {
+        camera.settings.mode == .photo ? $camera.settings.photoRatio : $camera.settings.videoRatio
+    }
+
+    var body: some View {
+        let s = camera.settings
+        let vertical = camera.upright != s.ratioFlipped
+        HStack(spacing: 4) {
+            Menu {
+                Picker("Format", selection: ratio) {
+                    ForEach(FrameRatio.allCases) { Text($0.label(vertical: vertical)).tag($0) }
+                }
+                Toggle("Inverser le sens", isOn: $camera.settings.ratioFlipped)
+            } label: {
+                Label(s.ratio.value == nil ? "Format" : s.ratio.label(vertical: vertical), systemImage: "aspectratio")
+                    .foregroundStyle(s.ratio.value == nil ? .white : Color.amber)
+                    .frame(minHeight: 32).contentShape(Rectangle())
+            }
+            Button {
+                let lock = s.lockedOrientation == nil
+                camera.settings.lockedOrientation = lock ? camera.interface.rawValue : nil
+                Orientation.shared.frozen = lock
+            } label: {
+                Image(systemName: s.lockedOrientation == nil ? "lock.rotation.open" : "lock.rotation")
+                    .font(.system(size: 14)).foregroundStyle(s.lockedOrientation == nil ? .white : Color.amber)
+                    .frame(width: 36, height: 32).contentShape(Rectangle())
+            }
+            .accessibilityLabel(s.lockedOrientation == nil ? "Verrouiller la rotation" : "Déverrouiller la rotation")
+        }
+        .buttonStyle(.plain)
         .disabled(camera.busy || camera.recording)
     }
 }
@@ -257,7 +353,7 @@ struct StatusBar: View {
             if s.mode == .photo {
                 Text(s.photoFormat.label)
                 if s.fullResolution, !s.photoFormat.isBayer { Text("48 MP") }
-                if s.bracket == .exposure { Text("AEB \(s.bracketCount)×" + String(format: "%.1f", s.bracketStep)).foregroundStyle(Color.amber) }
+                if s.bracket == .exposure { Text("AEB \(s.bracketCount)×" + String(format: "%.1f", s.bracketStep) + (s.bracketMerge ? " HDR" : "")).foregroundStyle(Color.amber) }
                 if s.bracket == .focus { Text("MAP ×\(s.bracketCount)").foregroundStyle(Color.amber) }
                 if s.timer > 0 { Label("\(s.timer)s", systemImage: "timer") }
             } else {
@@ -272,6 +368,7 @@ struct StatusBar: View {
             if let lut = luts.lut(s.lutID) {
                 Text(s.lutBake ? "LUT incrustée" : "LUT \(lut.name)").foregroundStyle(s.lutBake ? Color.red : Color.amber)
             }
+            FrameTools().layoutPriority(1)
         }
         .font(.caption.weight(.medium).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
         .padding(.horizontal, 16).frame(height: 32)
@@ -469,7 +566,18 @@ final class Motion: ObservableObject {
 }
 
 struct LevelLine: View {
+    let interface: UIInterfaceOrientation
     @StateObject private var motion = Motion()
+
+    /// Inclinaison normale de l'iPhone dans cette position d'interface.
+    private var rest: Double {
+        switch interface {
+        case .landscapeRight: return -90
+        case .landscapeLeft: return 90
+        case .portraitUpsideDown: return 180
+        default: return 0
+        }
+    }
 
     var body: some View {
         // Écart au quart de tour le plus proche : marche en portrait comme en paysage.
@@ -477,7 +585,7 @@ struct LevelLine: View {
         let tilt = motion.roll - quarter
         let straight = abs(tilt) < 0.7
         Rectangle().fill(straight ? Color.amber : .white.opacity(0.7)).frame(width: 90, height: 1.5)
-            .rotationEffect(.degrees(-motion.roll))
+            .rotationEffect(.degrees(rest - motion.roll))
             .allowsHitTesting(false)
             .onAppear { motion.start() }
             .onDisappear { motion.stop() }

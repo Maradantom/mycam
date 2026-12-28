@@ -4,8 +4,16 @@ import VideoToolbox
 
 struct Lens: Identifiable, Equatable {
     let id: String
-    let label: String
+    let factor: Double   // par rapport au grand-angle : 0.5, 1, 3...
     let device: AVCaptureDevice
+}
+
+/// Bouton de focale : un objectif, et parfois un recadrage du capteur (2×).
+struct Focal: Identifiable, Equatable {
+    let lensID: String
+    let factor: Double
+    let zoom: Double
+    var id: String { "\(lensID)-\(zoom)" }
 }
 
 /// Valeurs qui changent en continu, séparées pour ne pas redessiner toute l'interface.
@@ -36,7 +44,7 @@ struct Capabilities: Equatable {
 
 /// Chaque état est réservé à une file précise (indiquée plus bas), d'où `@unchecked Sendable`.
 final class Camera: NSObject, ObservableObject, @unchecked Sendable {
-    @Published var settings: Settings { didSet { settingsChanged(from: oldValue) } }
+    @Published var settings: Settings { didSet { Theme.accent = settings.accent; settingsChanged(from: oldValue) } }
     @Published private(set) var lenses: [Lens] = []
     @Published private(set) var caps = Capabilities()
     @Published private(set) var busy = false
@@ -49,6 +57,8 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
     @Published private(set) var diagnostic: String?
     /// 90 ou 270 quand l'image est verticale à l'écran.
     @Published private(set) var previewAngle: CGFloat = 90
+    @Published private(set) var interface: UIInterfaceOrientation = .portrait
+    var upright: Bool { Int(previewAngle.rounded()) % 180 != 0 }
 
     let live = Live()
     let preview = PreviewRenderer()
@@ -57,7 +67,7 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "mycam.session")
     private let dataQueue = DispatchQueue(label: "mycam.data", qos: .userInteractive)
-    private let photoOutput = AVCapturePhotoOutput()
+    private var photoOutput = AVCapturePhotoOutput()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let audioOutput = AVCaptureAudioDataOutput()
 
@@ -66,7 +76,6 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
     private var device: AVCaptureDevice?
     private var videoInput: AVCaptureDeviceInput?
     private var audioInput: AVCaptureDeviceInput?
-    private var rotation: AVCaptureDevice.RotationCoordinator?
     private var sequencing = false
     private var nativeExposure = false
     private var ticker: DispatchSourceTimer?
@@ -84,6 +93,7 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
     private var previewDevice: AVCaptureDevice?
     private var previewRotation: AVCaptureDevice.RotationCoordinator?
     private var rotationWatch: NSKeyValueObservation?
+    private var largeScreen = false
 
     private var task: Task<Void, Never>?
     private var clock: Timer?
@@ -95,6 +105,7 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
         settings = saved
         cur = saved
         super.init()
+        Theme.accent = saved.accent
         if let crash {
             saved.save()
             message = (crash.atLaunch ? "MyCam s'est fermée au dernier démarrage. Les réglages ont été remis à zéro."
@@ -161,17 +172,48 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
         lenses = types.compactMap { type in
             guard let d = found.first(where: { $0.deviceType == type }) else { return nil }
             let ratio = tan(Double(wideFOV) * .pi / 360) / tan(Double(d.activeFormat.videoFieldOfView) * .pi / 360)
-            let label: String
+            let factor: Double
             switch type {
-            case .builtInUltraWideCamera: label = "0,5×"
-            case .builtInWideAngleCamera: label = "1×"
-            default: label = "\(Int(ratio.rounded()))×"
+            case .builtInUltraWideCamera: factor = 0.5
+            case .builtInWideAngleCamera: factor = 1
+            default: factor = ratio.rounded()
             }
-            return Lens(id: d.uniqueID, label: label, device: d)
+            return Lens(id: d.uniqueID, factor: factor, device: d)
         }
         if !lenses.contains(where: { $0.id == settings.lensID }) {
             settings.lensID = (lenses.first { $0.device.deviceType == .builtInWideAngleCamera } ?? lenses.first)?.id ?? ""
         }
+    }
+
+    // MARK: Focales et zoom
+
+    var focals: [Focal] {
+        let raw = settings.mode == .photo && settings.photoFormat.isBayer   // le RAW brut interdit le recadrage
+        return lenses.flatMap { lens -> [Focal] in
+            let plain = Focal(lensID: lens.id, factor: lens.factor, zoom: 1)
+            guard lens.factor == 1, !raw else { return [plain] }
+            return [plain, Focal(lensID: lens.id, factor: 2, zoom: 2)]
+        }
+    }
+
+    var activeFocal: Focal? {
+        focals.last { $0.lensID == settings.lensID && settings.zoom >= $0.zoom - 0.01 } ?? focals.first { $0.lensID == settings.lensID }
+    }
+
+    /// Grossissement affiché, zoom compris.
+    var magnification: Double { (lenses.first { $0.id == settings.lensID }?.factor ?? 1) * settings.zoom }
+
+    func select(_ focal: Focal) {
+        var next = settings
+        next.lensID = focal.lensID
+        next.zoom = focal.zoom
+        settings = next
+    }
+
+    func setZoom(_ value: Double) {
+        guard !(settings.mode == .photo && settings.photoFormat.isBayer) else { return }
+        let next = (min(max(value, 1), 8) * 20).rounded() / 20
+        if next != settings.zoom { settings.zoom = next }
     }
 
     // MARK: Changements de réglages
@@ -184,7 +226,10 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
         queue.async {
             self.cur = new
             guard self.session.isRunning, !self.sequencing else { return }
-            if new.needsReconfiguration(from: old) { self.configure() } else { self.applyControls() }
+            if new.needsReconfiguration(from: old) { self.configure(); return }
+            var same = old
+            same.zoom = new.zoom
+            if same == new { self.applyZoomOnly() } else { self.applyControls() }
         }
     }
 
@@ -211,13 +256,17 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
         session.beginConfiguration()
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
         if videoInput?.device.uniqueID != d.uniqueID {
+            // Une sortie photo neuve : l'ancienne garde des dimensions que le nouvel objectif peut refuser.
+            if session.outputs.contains(photoOutput) { session.removeOutput(photoOutput) }
+            photoOutput = AVCapturePhotoOutput()
             if let videoInput { session.removeInput(videoInput) }
             videoInput = nil
             if let input = try? AVCaptureDeviceInput(device: d), session.canAddInput(input) {
                 session.addInput(input)
                 videoInput = input
+            } else {
+                report("Cet objectif n'a pas pu être activé.")
             }
-            rotation = AVCaptureDevice.RotationCoordinator(device: d, previewLayer: nil)
         }
         device = d
         if !session.outputs.contains(videoOutput), session.canAddOutput(videoOutput) {
@@ -261,6 +310,7 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
         DispatchQueue.main.async {
             self.previewDevice = d
             self.trackPreviewRotation()
+            self.setPreviewAngle(self.previewAngle)
         }
         let corrected = cur
         if corrected != wanted {
@@ -423,9 +473,22 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
     private func applyControls() {
         guard let d = device, (try? d.lockForConfiguration()) != nil else { return }
         defer { d.unlockForConfiguration() }
+        applyZoom(d)
         applyExposure(d)
         applyWhiteBalance(d)
         applyFocus(d)
+    }
+
+    private func applyZoomOnly() {
+        guard let d = device, (try? d.lockForConfiguration()) != nil else { return }
+        applyZoom(d)
+        d.unlockForConfiguration()
+    }
+
+    private func applyZoom(_ d: AVCaptureDevice) {
+        // Le RAW brut lève une exception si le capteur est recadré.
+        let wanted = cur.mode == .photo && cur.photoFormat.isBayer ? 1 : CGFloat(cur.zoom)
+        d.videoZoomFactor = min(max(wanted, d.minAvailableVideoZoomFactor), d.maxAvailableVideoZoomFactor)
     }
 
     private func applyExposure(_ d: AVCaptureDevice) {
@@ -481,9 +544,25 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
         DispatchQueue.main.async { self.trackPreviewRotation() }
     }
 
-    /// Le système donne l'angle voulu selon l'écran utilisé (intérieur ou extérieur) et sa position.
+    /// iPhone classique : l'angle se déduit de la position de l'interface.
+    /// Grand écran (Duo ouvert) : le capteur n'est pas forcément orienté comme l'écran, le système donne l'angle.
+    func interfaceChanged(_ orientation: UIInterfaceOrientation, large: Bool) {
+        if orientation != .unknown, interface != orientation { interface = orientation }
+        guard largeScreen != large || !large else { return }
+        largeScreen = large
+        if large { trackPreviewRotation(); return }
+        rotationWatch = nil
+        previewRotation = nil
+        switch orientation {
+        case .landscapeRight: setPreviewAngle(0)
+        case .landscapeLeft: setPreviewAngle(180)
+        case .portraitUpsideDown: setPreviewAngle(270)
+        default: setPreviewAngle(90)
+        }
+    }
+
     private func trackPreviewRotation() {
-        guard let device = previewDevice, let layer = previewLayer else { return }
+        guard largeScreen, let device = previewDevice, let layer = previewLayer else { return }
         let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: layer)
         previewRotation = coordinator
         rotationWatch = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak self] source, _ in
@@ -609,7 +688,9 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
             if total > 1 { progress = "\(shot)/\(total)" }
             do {
                 switch s.bracket {
-                case .off: try await takeAndSave(s)
+                case .off:
+                    let shot = try await capture(s)
+                    try await save(shot, s)
                 case .exposure: try await exposureBracket(s)
                 case .focus: try await focusBracket(s)
                 }
@@ -636,6 +717,8 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
 
     @MainActor private func exposureBracket(_ s: Settings) async throws {
         await beginSequence()
+        var shots: [Shot] = []
+        var evs: [Float] = []
         do {
             let found = await onQueue { () -> (Double, Float, ClosedRange<Double>, ClosedRange<Float>)? in
                 guard let d = self.device else { return nil }
@@ -648,13 +731,42 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
                 progress = "\(index + 1)/\(offsets.count)  " + String(format: "%+.1f EV", ev)
                 let shot = Stops.shifted(duration: base.0, iso: base.1, ev: ev, durations: base.2, isos: base.3)
                 await lockExposure(shot.duration, shot.iso)
-                try await takeAndSave(s)
+                shots.append(try await capture(s))
+                evs.append(ev)
             }
         } catch {
             await endSequence()
             throw error
         }
         await endSequence()
+        let merging = s.bracketMerge && shots.count > 1
+        if !merging || s.bracketKeep {
+            for (index, shot) in shots.enumerated() {
+                progress = "Enregistrement \(index + 1)/\(shots.count)"
+                try await save(shot, s)
+            }
+        }
+        if merging {
+            progress = "Fusion HDR…"
+            try await merge(shots, evs: evs, s)
+        }
+    }
+
+    /// Fusionne les vues, puis applique cadrage et LUT comme pour une photo normale.
+    @MainActor private func merge(_ shots: [Shot], evs: [Float], _ s: Settings) async throws {
+        let ratio = s.ratio.value == nil ? nil : s.displayRatio(upright: upright)
+        let lut = s.lutBake ? luts.lut(s.lutID) : nil
+        let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+            let images = try shots.map { shot -> CIImage in
+                if let processed = shot.processed, let image = CIImage(data: processed, options: [.applyOrientationProperty: true]) { return image }
+                if let raw = shot.raw, let image = CIRAWFilter(imageData: raw, identifierHint: "com.adobe.raw-image")?.outputImage { return image }
+                throw LUTError("Une des vues n'a pas pu être lue.")
+            }
+            let fused = try Fusion.merge(images, evs: evs)
+            guard let data = Self.finish(fused, ratio: ratio, lut: lut, intensity: s.lutIntensity) else { throw LUTError("Fusion impossible à enregistrer.") }
+            return data
+        }.value
+        try await Library.savePhoto(raw: nil, processed: data)
     }
 
     /// De la distance actuelle jusqu'à l'infini, pour l'empilement de mise au point.
@@ -667,7 +779,8 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
             for index in 0..<count where !Task.isCancelled {
                 progress = "\(index + 1)/\(count)  MAP"
                 await lockFocus(start + (1 - start) * Float(index) / Float(count - 1))
-                try await takeAndSave(s)
+                let shot = try await capture(s)
+                try await save(shot, s)
             }
         } catch {
             await endSequence()
@@ -696,24 +809,36 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
         }
     }
 
-    private func takeAndSave(_ s: Settings) async throws {
-        let shot = try await capture(s)
+    typealias Shot = (raw: Data?, processed: Data?)
+
+    /// Le cadrage et la LUT s'appliquent au HEIF. Le RAW reste entier et neutre.
+    @MainActor private func save(_ shot: Shot, _ s: Settings) async throws {
+        let ratio = s.ratio.value == nil ? nil : s.displayRatio(upright: upright)
+        let lut = s.lutBake ? luts.lut(s.lutID) : nil
         var processed = shot.processed
-        if s.lutBake, let data = processed, let lut = luts.lut(s.lutID) {
-            processed = Self.bake(lut, intensity: s.lutIntensity, into: data) ?? data
+        if let data = processed, ratio != nil || lut != nil {
+            processed = await Task.detached(priority: .userInitiated) {
+                CIImage(data: data, options: [.applyOrientationProperty: true])
+                    .flatMap { Self.finish($0, ratio: ratio, lut: lut, intensity: s.lutIntensity) } ?? data
+            }.value
         }
         try await Library.savePhoto(raw: shot.raw, processed: processed)
     }
 
-    private static func bake(_ lut: LUT, intensity: Float, into data: Data) -> Data? {
-        guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]),
-              let space = CGColorSpace(name: CGColorSpace.displayP3) else { return nil }
-        let result = CubeFilter(lut, log: false, intensity: intensity).applyManaged(image)
+    private static func finish(_ image: CIImage, ratio: Double?, lut: LUT?, intensity: Float) -> Data? {
+        guard let space = CGColorSpace(name: CGColorSpace.displayP3) else { return nil }
+        var result = image
+        if let ratio {
+            let area = Render.centered(ratio, in: image.extent.size).offsetBy(dx: image.extent.minX, dy: image.extent.minY)
+            result = result.cropped(to: area).transformed(by: CGAffineTransform(translationX: -area.minX, y: -area.minY))
+        }
+        if let lut { result = CubeFilter(lut, log: false, intensity: intensity).applyManaged(result) }
         return Render.photoContext.heifRepresentation(of: result.settingProperties(image.properties), format: .RGBA8, colorSpace: space)
     }
 
-    private func capture(_ s: Settings) async throws -> (raw: Data?, processed: Data?) {
-        try await withCheckedThrowingContinuation { c in
+    @MainActor private func capture(_ s: Settings) async throws -> Shot {
+        let angle = previewAngle   // la photo est enregistrée dans le sens affiché, même rotation verrouillée
+        return try await withCheckedThrowingContinuation { c in
             queue.async {
                 guard self.session.isRunning, let connection = self.photoOutput.connection(with: .video) else {
                     c.resume(throwing: LUTError("La caméra n'est pas prête."))
@@ -733,8 +858,7 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
                 let manual = s.iso != nil || s.shutter != nil || s.aperture != nil || s.bracket == .exposure
                 request.photoQualityPrioritization = manual || s.photoFormat != .heif ? .speed : .balanced
                 if s.fullResolution, !s.photoFormat.isBayer { request.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions }
-                if let angle = self.rotation?.videoRotationAngleForHorizonLevelCapture,
-                   connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+                if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
                 let id = request.uniqueID
                 let delegate = PhotoDelegate { [weak self] result in
                     self?.queue.async { self?.delegates[id] = nil }
@@ -751,6 +875,7 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
     @MainActor func toggleRecording() {
         if recording {
             recording = false
+            Orientation.shared.frozen = settings.lockedOrientation != nil
             clock?.invalidate()
             // Laisse le temps de terminer le fichier si l'app passe en arrière-plan.
             let background = UIApplication.shared.beginBackgroundTask()
@@ -775,11 +900,12 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
         }
         guard !busy else { return }
         busy = true
-        let s = settings
+        Orientation.shared.frozen = true   // pas de rotation en cours de prise
+        let s = settings, angle = previewAngle, ratio = settings.ratio.value == nil ? nil : settings.displayRatio(upright: upright)
         let lut = s.lutBake ? luts.lut(s.lutID) : nil
         queue.async {
             do {
-                let recorder = try self.makeRecorder(s, lut: lut)
+                let recorder = try self.makeRecorder(s, lut: lut, angle: angle, ratio: ratio)
                 self.dataQueue.async { self.recorder = recorder }
                 DispatchQueue.main.async {
                     self.busy = false
@@ -788,15 +914,24 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
                     self.clock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.live.recordedSeconds += 1 }
                 }
             } catch {
-                DispatchQueue.main.async { self.busy = false }
+                DispatchQueue.main.async {
+                    self.busy = false
+                    Orientation.shared.frozen = self.settings.lockedOrientation != nil
+                }
                 self.report(error.localizedDescription)
             }
         }
     }
 
-    private func makeRecorder(_ s: Settings, lut: LUT?) throws -> Recorder {
+    private func makeRecorder(_ s: Settings, lut: LUT?, angle: CGFloat, ratio: Double?) throws -> Recorder {
         guard let d = device else { throw LUTError("Caméra indisponible.") }
-        let size = CMVideoFormatDescriptionGetDimensions(d.activeFormat.formatDescription)
+        let full = CMVideoFormatDescriptionGetDimensions(d.activeFormat.formatDescription)
+        let sensor = CGSize(width: Int(full.width), height: Int(full.height))
+        // Le rapport demandé est celui de l'écran : on le retourne si l'image y est affichée tournée.
+        let turned = Int(angle.rounded()) % 180 != 0
+        var crop: CGRect? = ratio.map { Render.centered(turned ? 1 / $0 : $0, in: sensor) }
+        if let area = crop, area.width >= sensor.width - 4, area.height >= sensor.height - 4 { crop = nil }
+        let size = crop?.size ?? sensor
         let recommended: Any? = videoOutput.recommendedVideoSettings(forVideoCodecType: cur.codec.av, assetWriterOutputFileType: .mov)
         var output: [String: Any] = recommended as? [String: Any] ?? [AVVideoCodecKey: cur.codec.av]
         output[AVVideoWidthKey] = Int(size.width)
@@ -808,10 +943,11 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
             output[AVVideoCompressionPropertiesKey] = compression
         }
         if lut != nil { output[AVVideoColorPropertiesKey] = Recorder.rec709 }
-        let angle = rotation?.videoRotationAngleForHorizonLevelCapture ?? 90
+        let format = cur.codec.isProRes ? kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+            : tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let filter = lut.map { CubeFilter($0, log: cur.color.isLog, intensity: s.lutIntensity) }
-        return try Recorder(settings: output, size: CGSize(width: Int(size.width), height: Int(size.height)), tenBit: tenBit,
-                            transform: CGAffineTransform(rotationAngle: angle * .pi / 180), filter: filter)
+        return try Recorder(settings: output, size: size, format: format,
+                            transform: CGAffineTransform(rotationAngle: angle * .pi / 180), filter: filter, crop: crop)
     }
 
     private func report(_ text: String) { DispatchQueue.main.async { self.message = text } }

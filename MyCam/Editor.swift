@@ -236,7 +236,10 @@ struct EditorView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
+            GeometryReader { geo in
+            let wide = geo.size.width > geo.size.height
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
                 Group {
                     if let image = editor.image {
                         Image(uiImage: image).resizable().scaledToFit()
@@ -252,7 +255,8 @@ struct EditorView: View {
                             .padding(20).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
                     }
                 }
-                if editor.image != nil { adjustments.frame(height: 330).disabled(editor.working) }
+                if editor.image != nil { adjustments.frame(width: wide ? 340 : nil, height: wide ? nil : 330).disabled(editor.working) }
+            }
             }
             .navigationTitle("Développer").navigationBarTitleDisplayMode(.inline)
             .toolbar {

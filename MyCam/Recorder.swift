@@ -9,15 +9,17 @@ final class Recorder {
     private let audio: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private let filter: CubeFilter?
+    private let crop: CGRect?
     private var started = false
     private(set) var dropped = 0
 
-    init(settings: [String: Any], size: CGSize, tenBit: Bool, transform: CGAffineTransform, filter: CubeFilter?) throws {
+    init(settings: [String: Any], size: CGSize, format: OSType, transform: CGAffineTransform, filter: CubeFilter?, crop: CGRect?) throws {
         url = FileManager.default.temporaryDirectory.appendingPathComponent("MYCAM_\(Int(Date().timeIntervalSince1970)).mov")
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         // Le fichier reste lisible même si l'app est coupée en plein enregistrement.
         writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
         self.filter = filter
+        self.crop = crop
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
             throw LUTError("Ce codec n'est pas disponible avec ces réglages.")
         }
@@ -28,8 +30,7 @@ final class Recorder {
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000,
             AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 128000])
         audio.expectsMediaDataInRealTime = true
-        if filter != nil {
-            let format = tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        if filter != nil || crop != nil {
             adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: Int(format),
                 kCVPixelBufferWidthKey as String: Int(size.width),
@@ -59,7 +60,7 @@ final class Recorder {
         var made: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
         guard let output = made else { dropped += 1; return }
-        Render.bake(source, into: output, with: filter)
+        Render.bake(source, into: output, with: filter, crop: crop)
         if !adaptor.append(output, withPresentationTime: time) { dropped += 1 }
     }
 

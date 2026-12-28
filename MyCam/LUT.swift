@@ -246,9 +246,26 @@ enum Render {
         CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
     }
 
-    static func bake(_ input: CVPixelBuffer, into output: CVPixelBuffer, with filter: CubeFilter?) {
-        tagRec709(output)
-        let source = image(input)
+    /// `crop` est exprimé dans le sens du capteur. Sans LUT, les étiquettes de couleur (log compris) sont conservées.
+    static func bake(_ input: CVPixelBuffer, into output: CVPixelBuffer, with filter: CubeFilter?, crop: CGRect? = nil) {
+        if filter != nil { tagRec709(output) } else {
+            CVBufferRemoveAllAttachments(output)
+            CVBufferPropagateAttachments(input, output)
+            CVBufferRemoveAttachment(output, kCVImageBufferCleanApertureKey)
+        }
+        var source = image(input)
+        if let crop {
+            source = source.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+        }
         rawContext.render(filter?.applyRaw(source) ?? source, to: output, bounds: source.extent, colorSpace: nil)
+    }
+
+    /// Plus grand rectangle centré de ce rapport, en coordonnées paires (exigé par les codecs vidéo).
+    static func centered(_ ratio: Double, in size: CGSize) -> CGRect {
+        var w = Double(size.width), h = Double(size.height)
+        if w / h > ratio { w = h * ratio } else { h = w / ratio }
+        let width = (w / 4).rounded(.down) * 4, height = (h / 4).rounded(.down) * 4
+        let x = ((Double(size.width) - width) / 4).rounded(.down) * 2, y = ((Double(size.height) - height) / 4).rounded(.down) * 2
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 }
