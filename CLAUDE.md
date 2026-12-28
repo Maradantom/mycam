@@ -59,3 +59,5 @@ Files d'exécution dans `Camera` : la session se configure sur `queue`, les imag
 - Vérifié au simulateur seulement : disposition, paysage, fusion sur images de synthèse. À vérifier sur l'iPhone : changement d'objectif, sens des photos et vidéos en paysage, recadrage vidéo, fusion réelle.
 - Jamais testés sur l'iPhone : RAW, ProRAW, Log, ProRes, LUT incrustée, export depuis Développer, `mycam.sh auto`.
 - La branche `essai` compile et teste sans rien publier. `MYCAM_ORIENTATION=3` (ou 4) affiche le paysage au simulateur.
+
+Piège ajouté : la vue caméra (UIKit) ne doit jamais donner sa taille à SwiftUI. Le viseur est un cadre `Color.black` au bon rapport, l'aperçu est en `overlay`. Sinon l'app plante en tournant.

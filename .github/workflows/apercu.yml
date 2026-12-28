@@ -53,5 +53,5 @@ jobs:
               for fr in (d.get('lastExceptionBacktrace') or [])[:14]: print('ECH exc',im[fr['imageIndex']].get('name'),fr.get('symbol'))
               for th in d['threads']:
                   if th.get('triggered'):
-                      for fr in th['frames'][:28]: print('ECH',im[fr['imageIndex']].get('name'),fr.get('symbol'),fr.get('sourceLine',''))
+                      for fr in [x for x in th['frames'] if im[x['imageIndex']].get('name') not in ('SwiftUICore','AttributeGraph')][:60]: print('ECH',im[fr['imageIndex']].get('name'),fr.get('symbol'),fr.get('sourceLine',''))
           P

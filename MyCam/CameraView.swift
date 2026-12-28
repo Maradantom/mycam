@@ -146,7 +146,11 @@ struct CameraView: View {
     }
 
     private func viewfinder(lenses: Bool = true, alignment: Alignment = .top) -> some View {
-        PreviewView(camera: camera, wideGamut: s.mode == .photo)
+        // Le cadre vide donne la taille, la vue caméra ne fait que le remplir : si elle participait au calcul,
+        // SwiftUI plantait en pleine rotation (mise en page qui dépend d'elle-même).
+        Color.black
+            .aspectRatio(CGFloat(s.displayRatio(upright: camera.upright)), contentMode: .fit)
+            .overlay { PreviewView(camera: camera, wideGamut: s.mode == .photo) }
             .overlay { if s.grid { GridLines() } }
             .overlay { if s.level { LevelLine(interface: camera.interface) } }
             .overlay(alignment: .topLeading) { if s.histogram { HistogramView().padding(10) } }
@@ -177,7 +181,6 @@ struct CameraView: View {
             }
             .overlay { feedback }
             .overlay(alignment: .bottom) { if lenses { LensPicker().padding(.bottom, 8) } }
-            .aspectRatio(CGFloat(s.displayRatio(upright: camera.upright)), contentMode: .fit)
             .clipped()
             .overlay { if camera.recording { Rectangle().stroke(.red, lineWidth: 3) } }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)

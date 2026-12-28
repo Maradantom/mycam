@@ -169,14 +169,14 @@ final class PreviewContainer: UIView {
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        reportGeometry()
+        DispatchQueue.main.async { [weak self] in self?.reportGeometry() }
     }
+    /// Toujours appelé après la mise en page en cours, pour ne pas modifier l'état pendant un rendu.
     private func reportGeometry() {
         guard let scene = window?.windowScene else { return }
         let large = traitCollection.horizontalSizeClass == .regular && traitCollection.verticalSizeClass == .regular
         let orientation = scene.effectiveGeometry.interfaceOrientation
-        // Après la mise en page en cours, pour ne pas modifier l'état pendant un rendu.
-        DispatchQueue.main.async { [weak self] in self?.camera?.interfaceChanged(orientation, large: large) }
+        camera?.interfaceChanged(orientation, large: large)
     }
 }
 
