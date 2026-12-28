@@ -35,6 +35,10 @@ jobs:
             xcrun simctl terminate "$ID" fr.maradantom.mycam 2> /dev/null || true
             SIMCTL_CHILD_MYCAM_ORIENTATION=$sens xcrun simctl launch "$ID" fr.maradantom.mycam; sleep 12
             xcrun simctl io "$ID" screenshot e.png > /dev/null 2>&1; montrer e.png
+            xcrun simctl spawn "$ID" launchctl list | grep -q mycam && echo "APP EN VIE sens $sens" || echo "APP PLANTEE sens $sens"
+            PID=$(pgrep -x MyCam | head -1); echo "ECH cpu $(ps -o %cpu= -p "$PID")"
+            sample "$PID" 2 -file ech.txt > /dev/null 2>&1 || true
+            grep -A70 "Main Thread\|com.apple.main-thread" ech.txt | head -75 | sed 's/^/ECH /' | cut -c1-230
           done
           for size in none 466x620 375x647 951x620; do
             xcrun simctl terminate "$ID" fr.maradantom.mycam 2> /dev/null || true
