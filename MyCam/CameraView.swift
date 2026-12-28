@@ -101,6 +101,15 @@ struct CameraView: View {
             camera.start()
             Orientation.shared.frozen = s.lockedOrientation != nil
             Orientation.shared.start(from: s.lockedOrientation.flatMap { UIInterfaceOrientation(rawValue: $0) })
+            #if targetEnvironment(simulator)
+            // MYCAM_ORIENTATION=3 affiche le paysage, le simulateur n'ayant pas de capteur de mouvement.
+            if let value = ProcessInfo.processInfo.environment["MYCAM_ORIENTATION"].flatMap({ Int($0) }) {
+                camera.settings.photoRatio = .wide
+                camera.settings.accent = 0x35D0BA
+                camera.settings.buttonLook = .outline
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { Orientation.shared.start(from: UIInterfaceOrientation(rawValue: value)) }
+            }
+            #endif
         }
         .onChange(of: phase) { old, new in
             if new == .background { camera.stop(); Orientation.shared.stop() }

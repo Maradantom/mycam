@@ -11,6 +11,7 @@ Tom parle français et débute en code : réponds en français, simplement, et f
 ./mycam.sh iphone     # compile, installe et lance sur l'iPhone
 ./mycam.sh journal    # messages de l'app en direct depuis l'iPhone
 ./mycam.sh plantage   # résume le dernier rapport de plantage
+./mycam.sh auto       # mises à jour automatiques par Wi-Fi (etat / stop)
 ```
 Après chaque modification : `simu` pour l'interface, `iphone` pour tout ce qui touche à la caméra.
 
@@ -39,6 +40,8 @@ Après chaque modification : `simu` pour l'interface, `iphone` pour tout ce qui 
 | `Settings.swift` | Réglages sauvegardés, calculs d'exposition |
 | `Aperture.swift` | Ouverture variable (iPhone 18 Pro, iOS 27, Xcode 27) |
 | `CameraView.swift` | Écran principal et molette. Trois dispositions selon la place : `tall`, `squat`, `side` |
+| `Orientation.swift` | Rotation de l'interface par le capteur de mouvement, verrou |
+| `Fusion.swift` | Fusion HDR du bracketing (Metal compilé à l'exécution), auto-test au simulateur |
 | `Panels.swift`, `Editor.swift` | Réglages et LUT ; développement après la prise |
 | `LaunchView.swift`, `CrashGuard.swift` | Animation de lancement ; protection contre les plantages en boucle |
 
@@ -50,13 +53,9 @@ Files d'exécution dans `Camera` : la session se configure sur `queue`, les imag
 - Une LUT log doit recevoir le signal brut : garder les contextes Core Image sans gestion des couleurs.
 - RAW Bayer : objectif physique, sans zoom, priorité `.speed`.
 
-## État au 27 décembre 2026
-- La 1.7 corrige le plantage au démarrage en vidéo. Elle a été compilée sur le Mac, mais l'image de la caméra n'est **pas encore confirmée** sur l'iPhone.
-- Fait, pas encore envoyé sur GitHub : boutons d'objectif descendus en bas du viseur (`CameraView.swift`).
-- Jamais testés sur l'iPhone : RAW, ProRAW, Log, ProRes, bracketing, LUT incrustée, export depuis Développer.
-- Jamais testé sur un vrai iPhone Duo, seulement sur des tailles d'écran simulées.
-
-## Suite prévue
-1. Vérifier sur l'iPhone : aperçu, photo, vidéo, puis chaque format.
-2. Ajuster le design avec Tom.
-3. Plus tard : TestFlight (compte Apple à 99 $ par an), puis App Store sous le nom **MyDiaph**. Seul le nom affiché change, pas l'identifiant.
+## État au 28 décembre 2026
+- 1.7 confirmée sur l'iPhone par Tom : l'app démarre et la caméra marche.
+- 1.8 : rotation avec verrou, formats d'image, zoom et 2×, couleur et style des boutons, fusion HDR, mises à jour automatiques.
+- Vérifié au simulateur seulement : disposition, paysage, fusion sur images de synthèse. À vérifier sur l'iPhone : changement d'objectif, sens des photos et vidéos en paysage, recadrage vidéo, fusion réelle.
+- Jamais testés sur l'iPhone : RAW, ProRAW, Log, ProRes, LUT incrustée, export depuis Développer, `mycam.sh auto`.
+- La branche `essai` compile et teste sans rien publier. `MYCAM_ORIENTATION=3` (ou 4) affiche le paysage au simulateur.
