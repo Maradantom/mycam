@@ -42,6 +42,12 @@ Après chaque modification : `simu` pour l'interface, `iphone` pour tout ce qui 
 | `CameraView.swift` | Écran principal et molette. Trois dispositions selon la place : `tall`, `squat`, `side` |
 | `Orientation.swift` | Rotation de l'interface par le capteur de mouvement, verrou |
 | `Fusion.swift` | Fusion HDR du bracketing (Metal compilé à l'exécution), auto-test au simulateur |
+| `Stack.swift` | Pose longue (cumul d'images en Metal), mélange d'exposition multiple |
+| `Optics.swift` | Perspective, grain, filigrane, `Recipe` (tout ce qui s'applique au HEIF), fausses couleurs, forme d'onde |
+| `DualCamera.swift` | Double caméra avant et arrière, session séparée |
+| `Audio.swift` | Choix du micro, dossier externe (SSD) |
+| `Shooting.swift` | Menu de déclenchement, préréglages C1 à C3, bascule de point |
+| `SelfTest.swift` | Auto-test des moteurs au simulateur (`MYCAM_TEST=fusion`) |
 | `Panels.swift`, `Editor.swift` | Réglages et LUT ; développement après la prise |
 | `LaunchView.swift`, `CrashGuard.swift` | Animation de lancement ; protection contre les plantages en boucle |
 
@@ -56,7 +62,13 @@ Files d'exécution dans `Camera` : la session se configure sur `queue`, les imag
 
 ## État au 28 décembre 2026
 - 1.7 confirmée sur l'iPhone par Tom : l'app démarre et la caméra marche.
-- 1.8 : rotation avec verrou, formats d'image, zoom et 2×, couleur et style des boutons, fusion HDR, mises à jour automatiques.
-- Vérifié au simulateur seulement : disposition, paysage, fusion sur images de synthèse. À vérifier sur l'iPhone : changement d'objectif, sens des photos et vidéos en paysage, recadrage vidéo, fusion réelle.
-- Jamais testés sur l'iPhone : RAW, ProRAW, Log, ProRes, LUT incrustée, export depuis Développer, `mycam.sh auto`.
-- La branche `essai` compile et teste sans rien publier. `MYCAM_ORIENTATION=3` (ou 4) affiche le paysage au simulateur.
+- 1.8 : rotation avec verrou, formats d'image, zoom, apparence, fusion HDR, mises à jour automatiques.
+- 1.9 : objectifs d'origine seulement (pas de bouton 2×, choix de Tom), rafale, pose longue, exposition multiple, empilement, verticales, grain, filigrane, ralenti, accéléré, bascule de point, micro, SSD, stabilisation, double caméra, préréglages.
+- Vérifié au simulateur seulement. À vérifier sur l'iPhone : tout ce qui touche au capteur, dont le sens de la correction des verticales.
+- La branche `essai` compile et teste sans rien publier. `MYCAM_ORIENTATION=3` (ou 4) et `MYCAM_SHOW=photo|video|aides` au simulateur.
+
+## Suite prévue
+1. Corriger ce que Tom remonte de ses essais.
+2. Montage léger : couper, recadrer, vitesse, LUT, exporter.
+3. Télécommande Apple Watch, si Tom a une montre (demande une cible watchOS et la plateforme watchOS dans Xcode).
+4. TestFlight si Tom prend le compte développeur : mises à jour sans Mac.

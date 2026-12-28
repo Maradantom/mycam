@@ -28,7 +28,7 @@ final class Recorder {
         self.pace = pace
         external = folder != nil
         scope = folder.flatMap { $0.startAccessingSecurityScopedResource() ? $0 : nil }
-        url = (folder ?? FileManager.default.temporaryDirectory).appendingPathComponent("MYCAM_\(Int(Date().timeIntervalSince1970)).mov")
+        url = (folder ?? FileManager.default.temporaryDirectory).appendingPathComponent("MYCAM_\(Int(Date().timeIntervalSince1970 * 1000)).mov")
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         // Le fichier reste lisible même si l'app est coupée en plein enregistrement.
         writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)

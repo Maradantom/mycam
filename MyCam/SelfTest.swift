@@ -4,7 +4,11 @@ import CoreImage
 
 /// Vérifie les moteurs photo et vidéo sans caméra. Résultats dans le journal et dans Documents/fonctions.jpg.
 enum SelfTest {
+    nonisolated(unsafe) private static var done = false
+
     static func run() {
+        if done { return }
+        done = true
         let context = CIContext()
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let area = CGRect(x: 0, y: 0, width: 1200, height: 900)

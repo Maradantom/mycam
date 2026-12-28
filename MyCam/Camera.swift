@@ -402,6 +402,8 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     private func configureVideoFormat(_ d: AVCaptureDevice) {
+        // Un ralenti ou un accéléré se lit à 30 images par seconde au plus.
+        if cur.rhythm != .normal, cur.fps > 30 { cur.fps = cur.fps % 25 == 0 ? 25 : 30 }
         if cur.rhythm == .slow, bestFormat(d, cur) == nil {
             // Le ralenti n'existe souvent qu'en HD, et rarement en log.
             let changes: [(inout Settings) -> Void] = [{ $0.uhd = false }, { $0.color = .standard }, { $0.slowFPS = 120 }]
